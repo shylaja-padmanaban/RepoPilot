@@ -115,3 +115,4 @@ def test_analyze_repository_accepts_string_root_path(tmp_path):
     assert results == [
         {"file": "sample.py", "type": "function", "name": "hello", "line": 1},
     ]
+
