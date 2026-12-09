@@ -98,21 +98,3 @@ def test_build_dependency_graph():
 def test_empty_dependency_graph():
     assert build_dependency_graph([]) == {}
 
-def build_dependency_graph(dependencies: list[dict]) -> dict[str, list[str]]:
-    """Build a directed graph from detected function calls."""
-
-    graph = {}
-
-    for item in dependencies:
-        caller = item["caller"]
-        callee = item["callee"]
-
-        if caller not in graph:
-            graph[caller] = []
-
-        if callee not in graph:
-            graph[callee] = []
-
-        graph[caller].append(callee)
-
-    return graph

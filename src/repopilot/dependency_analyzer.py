@@ -1,6 +1,6 @@
-
 import ast
 
+from repopilot.graph_traversal import bfs
 
 def extract_function_calls(source_code: str) -> list[dict]:
     """Extract function calls and identify their calling functions."""
@@ -69,3 +69,32 @@ def build_dependency_graph(dependencies: list[dict]) -> dict[str, list[str]]:
         graph[caller].append(callee)
 
     return graph
+
+
+def build_reverse_dependency_graph(graph: dict[str, list[str]]) -> dict[str, list[str]]:
+    """Build a graph showing which nodes depend on each node."""
+
+    reverse_graph = {}
+
+    # Step 1: Add all nodes
+    for node in graph:
+        reverse_graph[node] = []
+
+    # Step 2: Reverse every connection
+    for node, neighbors in graph.items():
+        for neighbor in neighbors:
+            reverse_graph[neighbor].append(node)
+
+    return reverse_graph
+
+def find_affected_nodes(graph: dict[str, list[str]], changed_node: str) -> list[str]:
+    """Find all nodes affected by a change using BFS."""
+
+    reverse_graph = build_reverse_dependency_graph(graph)
+
+    affected_nodes = bfs(reverse_graph, changed_node)
+
+    # Exclude the node that was changed
+    affected_nodes.remove(changed_node)
+
+    return affected_nodes

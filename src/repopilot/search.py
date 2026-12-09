@@ -1,5 +1,6 @@
 
 from pathlib import Path
+
 from .repository_analyzer import analyze_repository
 
 
@@ -18,9 +19,8 @@ def search_code(
     for item in metadata:
         name = item["name"].lower()
 
-        if query in name:
-            if symbol_type is None or item["type"] == symbol_type:
-                results.append(item)
+        if query in name and (symbol_type is None or item["type"] == symbol_type):
+            results.append(item)
 
     return results
 
