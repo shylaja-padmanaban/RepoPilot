@@ -2,6 +2,7 @@ import ast
 
 from repopilot.graph_traversal import bfs
 
+
 def extract_function_calls(source_code: str) -> list[dict]:
     """Extract function calls and identify their calling functions."""
 
