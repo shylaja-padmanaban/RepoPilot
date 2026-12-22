@@ -3,22 +3,6 @@ from pathlib import Path
 
 from .scanner import read_source_file, scan_repository
 
-code = """
-def greet():
-    print("Hello")
-"""
-
-tree = ast.parse(code)
-
-for node in ast.walk(tree):
-    if isinstance(node, ast.FunctionDef):
-        print(node.name)
-        print(node.lineno)
-        print(node.end_lineno)
-
-
-import ast
-
 
 def extract_function_context(source_code: str) -> list[dict]:
     """Extract function names, line numbers, and source code."""

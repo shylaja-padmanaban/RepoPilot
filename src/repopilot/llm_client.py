@@ -1,4 +1,3 @@
-
 import os
 
 from dotenv import load_dotenv
@@ -30,10 +29,28 @@ def generate_answer(prompt: str, client=None) -> str:
             model=model_name,
             contents=prompt
         )
+
     except Exception as exc:
-        raise RuntimeError(
-            f"Gemini API request failed: {exc}"
-        ) from exc
+        status_code = getattr(exc, "code", None)
+
+        if status_code == 503 or (
+            isinstance(status_code, int) and status_code >= 500
+        ):
+            message = "Gemini service is temporarily unavailable. Please retry."
+
+        elif status_code == 429:
+            message = "Gemini request limit or quota reached. Please try later."
+
+        elif status_code in (401, 403):
+            message = "Gemini authentication or permission error. Check API access."
+
+        elif status_code == 404:
+            message = "Gemini model not found. Check your GEMINI_MODEL setting."
+
+        else:
+            message = f"Gemini API request failed: {exc}"
+
+        raise RuntimeError(message) from exc
 
     answer = response.text
 

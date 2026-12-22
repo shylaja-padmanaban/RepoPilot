@@ -22,7 +22,6 @@ class FakeClient:
 
 
 def test_generate_answer():
-
     answer = generate_answer(
         "Where is authentication handled?",
         client=FakeClient()
@@ -32,7 +31,6 @@ def test_generate_answer():
 
 
 def test_empty_prompt():
-
     with pytest.raises(ValueError):
         generate_answer("", client=FakeClient())
 
@@ -52,3 +50,34 @@ def test_api_error():
             "Explain authentication",
             client=FailingClient()
         )
+
+
+@pytest.mark.parametrize(
+    ("status_code", "expected_message"),
+    [
+        (503, "temporarily unavailable"),
+        (429, "quota reached"),
+        (401, "authentication or permission error"),
+        (403, "authentication or permission error"),
+        (404, "model not found"),
+    ],
+)
+def test_api_error_status_codes(status_code, expected_message):
+
+    class FailingModels:
+
+        def generate_content(self, model, contents):
+            error = Exception("Simulated API failure")
+            error.code = status_code
+            raise error
+
+    class FailingClient:
+        models = FailingModels()
+
+    with pytest.raises(RuntimeError) as error:
+        generate_answer(
+            "Explain authentication",
+            client=FailingClient()
+        )
+
+    assert expected_message in str(error.value)

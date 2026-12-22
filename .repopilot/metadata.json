@@ -1,0 +1,1370 @@
+[
+    {
+        "type": "function",
+        "name": "extract_metadata",
+        "file": "src/repopilot/analyzer.py",
+        "start_line": 4,
+        "end_line": 41,
+        "source_code": "def extract_metadata(source_code):\n\n    tree = ast.parse(source_code)\n\n    metadata = []\n\n    for node in ast.walk(tree):\n\n        if isinstance(node, ast.FunctionDef):\n            metadata.append({\n                \"type\": \"function\",\n                \"name\": node.name,\n                \"line\": node.lineno\n            })\n\n        elif isinstance(node, ast.ClassDef):\n            metadata.append({\n                \"type\": \"class\",\n                \"name\": node.name,\n                \"line\": node.lineno\n            })\n\n        elif isinstance(node, ast.Import):\n            for alias in node.names:\n                metadata.append({\n                    \"type\": \"import\",\n                    \"name\": alias.name,\n                    \"line\": node.lineno\n                })\n\n        elif isinstance(node, ast.ImportFrom):\n            metadata.append({\n                \"type\": \"import\",\n                \"name\": node.module,\n                \"line\": node.lineno\n            })\n\n    return metadata"
+    },
+    {
+        "type": "function",
+        "name": "detect_changes",
+        "file": "src/repopilot/change_detector.py",
+        "start_line": 8,
+        "end_line": 50,
+        "source_code": "def detect_changes(\n    root_path: str | Path,\n    previous_hashes: dict[str, str]\n) -> dict:\n    \"\"\"Detect added, modified, unchanged and deleted files.\"\"\"\n\n    root = Path(root_path)\n\n    current_hashes = {}\n\n    for file_path in scan_repository(root):\n        relative_path = file_path.relative_to(root).as_posix()\n\n        current_hashes[relative_path] = calculate_file_hash(file_path)\n\n    added = []\n    modified = []\n    unchanged = []\n\n    for file_path, current_hash in current_hashes.items():\n\n        if file_path not in previous_hashes:\n            added.append(file_path)\n\n        elif previous_hashes[file_path] != current_hash:\n            modified.append(file_path)\n\n        else:\n            unchanged.append(file_path)\n\n    deleted = [\n        file_path\n        for file_path in previous_hashes\n        if file_path not in current_hashes\n    ]\n\n    return {\n        \"added\": added,\n        \"modified\": modified,\n        \"unchanged\": unchanged,\n        \"deleted\": deleted,\n        \"current_hashes\": current_hashes\n    }"
+    },
+    {
+        "type": "function",
+        "name": "chunk_repository",
+        "file": "src/repopilot/chunking.py",
+        "start_line": 7,
+        "end_line": 47,
+        "source_code": "def chunk_repository(root_path: str | Path) -> list[dict]:\n    \"\"\"Convert repository context into individual code chunks.\"\"\"\n\n    repository_context = extract_repository_context(root_path)\n    chunks = []\n\n    for file_context in repository_context[\"files\"]:\n        symbols = file_context[\"symbols\"]\n        file_path = file_context[\"file\"]\n\n        # Find the line ranges occupied by classes.\n        class_ranges = [\n            (symbol[\"start_line\"], symbol[\"end_line\"])\n            for symbol in symbols\n            if symbol[\"type\"] == \"class\"\n        ]\n\n        for symbol in symbols:\n\n            # Skip functions that are methods inside classes.\n            if symbol[\"type\"] == \"function\":\n                is_method = any(\n                    start <= symbol[\"start_line\"] <= end\n                    for start, end in class_ranges\n                )\n\n                if is_method:\n                    continue\n\n            chunk = {\n                \"type\": symbol[\"type\"],\n                \"name\": symbol[\"name\"],\n                \"file\": file_path,\n                \"start_line\": symbol[\"start_line\"],\n                \"end_line\": symbol[\"end_line\"],\n                \"source_code\": symbol[\"source_code\"],\n            }\n\n            chunks.append(chunk)\n\n    return chunks"
+    },
+    {
+        "type": "function",
+        "name": "extract_function_context",
+        "file": "src/repopilot/context_extractor.py",
+        "start_line": 7,
+        "end_line": 24,
+        "source_code": "def extract_function_context(source_code: str) -> list[dict]:\n    \"\"\"Extract function names, line numbers, and source code.\"\"\"\n\n    tree = ast.parse(source_code)\n    function_context = []\n\n    for node in ast.walk(tree):\n        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):\n            function_source = ast.get_source_segment(source_code, node)\n\n            function_context.append({\n                \"name\": node.name,\n                \"start_line\": node.lineno,\n                \"end_line\": node.end_lineno,\n                \"source_code\": function_source\n            })\n\n    return function_context"
+    },
+    {
+        "type": "function",
+        "name": "extract_class_context",
+        "file": "src/repopilot/context_extractor.py",
+        "start_line": 27,
+        "end_line": 50,
+        "source_code": "def extract_class_context(source_code: str) -> list[dict]:\n    \"\"\"Extract class names, line numbers, and source code.\"\"\"\n\n    tree = ast.parse(source_code)\n\n    class_context = []\n\n    for node in ast.walk(tree):\n\n        if isinstance(node, ast.ClassDef):\n\n            class_source = ast.get_source_segment(\n                source_code,\n                node\n            )\n\n            class_context.append({\n                \"name\": node.name,\n                \"start_line\": node.lineno,\n                \"end_line\": node.end_lineno,\n                \"source_code\": class_source\n            })\n\n    return class_context"
+    },
+    {
+        "type": "function",
+        "name": "extract_code_context",
+        "file": "src/repopilot/context_extractor.py",
+        "start_line": 52,
+        "end_line": 80,
+        "source_code": "def extract_code_context(\n    source_code: str,\n    file_path: str\n) -> dict:\n    \"\"\"Combine function and class context for one source file.\"\"\"\n\n    functions = extract_function_context(source_code)\n    classes = extract_class_context(source_code)\n\n    symbols = []\n\n    for item in functions:\n        symbols.append({\n            \"type\": \"function\",\n            **item\n        })\n\n    for item in classes:\n        symbols.append({\n            \"type\": \"class\",\n            **item\n        })\n\n    symbols.sort(key=lambda item: item[\"start_line\"])\n\n    return {\n        \"file\": file_path,\n        \"symbols\": symbols\n    }"
+    },
+    {
+        "type": "function",
+        "name": "extract_repository_context",
+        "file": "src/repopilot/context_extractor.py",
+        "start_line": 82,
+        "end_line": 115,
+        "source_code": "def extract_repository_context(root_path: str | Path) -> dict:\n    \"\"\"Extract code context from every Python file in a repository.\"\"\"\n\n    root = Path(root_path)\n\n    python_files = scan_repository(root)\n\n    repository_context = []\n\n    for file_path in python_files:\n\n        source_code = read_source_file(file_path)\n\n        if source_code is None:\n            continue\n\n        try:\n            relative_path = file_path.relative_to(root).as_posix()\n\n            file_context = extract_code_context(\n                source_code,\n                relative_path\n            )\n\n            repository_context.append(file_context)\n\n        except SyntaxError as error:\n            print(f\"Could not parse {file_path}: {error}\")\n            continue\n\n    return {\n        \"root\": str(root),\n        \"files\": repository_context\n    }"
+    },
+    {
+        "type": "function",
+        "name": "get_module_name",
+        "file": "src/repopilot/cross_file_analyzer.py",
+        "start_line": 8,
+        "end_line": 21,
+        "source_code": "def get_module_name(file_path: Path, root: Path) -> str:\n    relative_path = file_path.relative_to(root).with_suffix(\"\")\n\n    parts = list(relative_path.parts)\n\n    # Remove the src directory if present\n    if parts and parts[0] == \"src\":\n        parts.pop(0)\n\n    # __init__.py represents the package itself\n    if parts and parts[-1] == \"__init__\":\n        parts.pop()\n\n    return \".\".join(parts)"
+    },
+    {
+        "type": "function",
+        "name": "build_function_index",
+        "file": "src/repopilot/cross_file_analyzer.py",
+        "start_line": 24,
+        "end_line": 81,
+        "source_code": "def build_function_index(root_path: str | Path) -> dict:\n    root = Path(root_path)\n\n    function_index = {}\n\n    python_files = scan_repository(root)\n\n    for file_path in python_files:\n        source_code = read_source_file(file_path)\n\n        if source_code is None:\n            continue\n\n        try:\n            tree = ast.parse(source_code)\n        except SyntaxError:\n            continue\n\n        module_name = get_module_name(file_path, root)\n\n        functions = []\n\n        for node in ast.walk(tree):\n            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):\n                functions.append(node.name)\n\n        function_index[module_name] = {\n            \"file\": str(file_path.relative_to(root)),\n            \"functions\": functions\n        }\n\n    return function_index\n\n\n    tree = ast.parse(source_code)\n    imports = []\n\n    for node in ast.walk(tree):\n\n        if isinstance(node, ast.Import):\n            for alias in node.names:\n                imports.append({\n                    \"module\": alias.name,\n                    \"name\": None,\n                    \"alias\": alias.asname,\n                    \"level\": 0\n                })\n\n        elif isinstance(node, ast.ImportFrom):\n            for alias in node.names:\n                imports.append({\n                    \"module\": node.module,\n                    \"name\": alias.name,\n                    \"alias\": alias.asname,\n                    \"level\": node.level\n                })\n\n    return imports"
+    },
+    {
+        "type": "function",
+        "name": "extract_imports",
+        "file": "src/repopilot/cross_file_analyzer.py",
+        "start_line": 84,
+        "end_line": 109,
+        "source_code": "def extract_imports(source_code: str) -> list[dict]:\n    \"\"\"Extract imports and their relative import levels.\"\"\"\n    tree = ast.parse(source_code)\n    imports = []\n\n    for node in ast.walk(tree):\n\n        if isinstance(node, ast.Import):\n            for alias in node.names:\n                imports.append({\n                    \"module\": alias.name,\n                    \"name\": None,\n                    \"alias\": alias.asname,\n                    \"level\": 0\n                })\n\n        elif isinstance(node, ast.ImportFrom):\n            for alias in node.names:\n                imports.append({\n                    \"module\": node.module,\n                    \"name\": alias.name,\n                    \"alias\": alias.asname,\n                    \"level\": node.level\n                })\n\n    return imports"
+    },
+    {
+        "type": "function",
+        "name": "resolve_imports",
+        "file": "src/repopilot/cross_file_analyzer.py",
+        "start_line": 111,
+        "end_line": 144,
+        "source_code": "def resolve_imports(\n    imports: list[dict],\n    function_index: dict\n) -> list[dict]:\n    \"\"\"Resolve absolute imports against the repository function index.\"\"\"\n\n    resolved_imports = []\n\n    for item in imports:\n        module = item[\"module\"]\n        imported_name = item[\"name\"]\n        alias = item[\"alias\"]\n\n        target_module = None\n        target_function = None\n\n        if module in function_index:\n            if imported_name is None:\n                target_module = module\n\n            elif imported_name in function_index[module][\"functions\"]:\n                target_module = module\n                target_function = imported_name\n\n        resolved_imports.append({\n            \"module\": module,\n            \"name\": imported_name,\n            \"alias\": alias,\n            \"target_module\": target_module,\n            \"target_function\": target_function,\n            \"resolved\": target_module is not None\n        })\n\n    return resolved_imports"
+    },
+    {
+        "type": "function",
+        "name": "extract_function_calls",
+        "file": "src/repopilot/dependency_analyzer.py",
+        "start_line": 6,
+        "end_line": 54,
+        "source_code": "def extract_function_calls(source_code: str) -> list[dict]:\n    \"\"\"Extract function calls and identify their calling functions.\"\"\"\n\n    tree = ast.parse(source_code)\n\n    dependencies = []\n    current_function = None\n\n    class FunctionCallVisitor(ast.NodeVisitor):\n\n        def visit_FunctionDef(self, node):\n            nonlocal current_function\n\n            previous_function = current_function\n            current_function = node.name\n\n            self.generic_visit(node)\n\n            current_function = previous_function\n\n        def visit_AsyncFunctionDef(self, node):\n            self.visit_FunctionDef(node)\n\n        def visit_Call(self, node):\n\n            if current_function is not None:\n\n                if isinstance(node.func, ast.Name):\n                    called_function = node.func.id\n\n                elif isinstance(node.func, ast.Attribute):\n                    called_function = node.func.attr\n\n                else:\n                    called_function = None\n\n                if called_function is not None:\n                    dependencies.append({\n                        \"caller\": current_function,\n                        \"callee\": called_function,\n                        \"line\": node.lineno\n                    })\n\n            self.generic_visit(node)\n\n    visitor = FunctionCallVisitor()\n    visitor.visit(tree)\n\n    return dependencies"
+    },
+    {
+        "type": "class",
+        "name": "FunctionCallVisitor",
+        "file": "src/repopilot/dependency_analyzer.py",
+        "start_line": 14,
+        "end_line": 49,
+        "source_code": "class FunctionCallVisitor(ast.NodeVisitor):\n\n        def visit_FunctionDef(self, node):\n            nonlocal current_function\n\n            previous_function = current_function\n            current_function = node.name\n\n            self.generic_visit(node)\n\n            current_function = previous_function\n\n        def visit_AsyncFunctionDef(self, node):\n            self.visit_FunctionDef(node)\n\n        def visit_Call(self, node):\n\n            if current_function is not None:\n\n                if isinstance(node.func, ast.Name):\n                    called_function = node.func.id\n\n                elif isinstance(node.func, ast.Attribute):\n                    called_function = node.func.attr\n\n                else:\n                    called_function = None\n\n                if called_function is not None:\n                    dependencies.append({\n                        \"caller\": current_function,\n                        \"callee\": called_function,\n                        \"line\": node.lineno\n                    })\n\n            self.generic_visit(node)"
+    },
+    {
+        "type": "function",
+        "name": "build_dependency_graph",
+        "file": "src/repopilot/dependency_analyzer.py",
+        "start_line": 55,
+        "end_line": 72,
+        "source_code": "def build_dependency_graph(dependencies: list[dict]) -> dict[str, list[str]]:\n    \"\"\"Build a directed graph from detected function calls.\"\"\"\n\n    graph = {}\n\n    for item in dependencies:\n        caller = item[\"caller\"]\n        callee = item[\"callee\"]\n\n        if caller not in graph:\n            graph[caller] = []\n\n        if callee not in graph:\n            graph[callee] = []\n\n        graph[caller].append(callee)\n\n    return graph"
+    },
+    {
+        "type": "function",
+        "name": "build_reverse_dependency_graph",
+        "file": "src/repopilot/dependency_analyzer.py",
+        "start_line": 75,
+        "end_line": 89,
+        "source_code": "def build_reverse_dependency_graph(graph: dict[str, list[str]]) -> dict[str, list[str]]:\n    \"\"\"Build a graph showing which nodes depend on each node.\"\"\"\n\n    reverse_graph = {}\n\n    # Step 1: Add all nodes\n    for node in graph:\n        reverse_graph[node] = []\n\n    # Step 2: Reverse every connection\n    for node, neighbors in graph.items():\n        for neighbor in neighbors:\n            reverse_graph[neighbor].append(node)\n\n    return reverse_graph"
+    },
+    {
+        "type": "function",
+        "name": "find_affected_nodes",
+        "file": "src/repopilot/dependency_analyzer.py",
+        "start_line": 91,
+        "end_line": 101,
+        "source_code": "def find_affected_nodes(graph: dict[str, list[str]], changed_node: str) -> list[str]:\n    \"\"\"Find all nodes affected by a change using BFS.\"\"\"\n\n    reverse_graph = build_reverse_dependency_graph(graph)\n\n    affected_nodes = bfs(reverse_graph, changed_node)\n\n    # Exclude the node that was changed\n    affected_nodes.remove(changed_node)\n\n    return affected_nodes"
+    },
+    {
+        "type": "function",
+        "name": "load_embedding_model",
+        "file": "src/repopilot/embedding.py",
+        "start_line": 7,
+        "end_line": 10,
+        "source_code": "def load_embedding_model():\n    \"\"\"Load the pre-trained sentence transformer model.\"\"\"\n\n    return SentenceTransformer(MODEL_NAME)"
+    },
+    {
+        "type": "function",
+        "name": "generate_embeddings",
+        "file": "src/repopilot/embedding.py",
+        "start_line": 13,
+        "end_line": 39,
+        "source_code": "def generate_embeddings(\n    chunks: list[dict],\n    model\n) -> list[dict]:\n    \"\"\"Generate vector embeddings for repository code chunks.\"\"\"\n\n    if not chunks:\n        return []\n\n    code_texts = [\n        chunk[\"source_code\"]\n        for chunk in chunks\n    ]\n\n    embeddings = model.encode(\n        code_texts,\n        convert_to_numpy=True,\n        normalize_embeddings=True\n    )\n\n    return [\n        {\n            \"chunk\": chunk,\n            \"embedding\": embedding\n        }\n        for chunk, embedding in zip(chunks, embeddings)\n    ]"
+    },
+    {
+        "type": "function",
+        "name": "get_cache_filename",
+        "file": "src/repopilot/embedding_cache.py",
+        "start_line": 9,
+        "end_line": 16,
+        "source_code": "def get_cache_filename(file_path: str) -> str:\n    \"\"\"Generate a stable cache filename for a repository file.\"\"\"\n\n    file_hash = hashlib.sha256(\n        file_path.encode(\"utf-8\")\n    ).hexdigest()\n\n    return f\"{file_hash}.npz\""
+    },
+    {
+        "type": "function",
+        "name": "save_cached_embeddings",
+        "file": "src/repopilot/embedding_cache.py",
+        "start_line": 21,
+        "end_line": 51,
+        "source_code": "def save_cached_embeddings(\n    file_path: str,\n    embedded_chunks: list[dict],\n    storage_path: str | Path\n) -> None:\n    \"\"\"Save embeddings belonging to one source file.\"\"\"\n\n    storage_path = Path(storage_path) / \"embeddings\"\n    cache_file = storage_path / get_cache_filename(file_path)\n\n    if not embedded_chunks:\n        cache_file.unlink(missing_ok=True)\n        return\n\n    storage_path.mkdir(parents=True, exist_ok=True)\n\n    vectors = np.asarray(\n        [item[\"embedding\"] for item in embedded_chunks],\n        dtype=np.float32\n    )\n\n    chunks = [\n        item[\"chunk\"]\n        for item in embedded_chunks\n    ]\n\n    np.savez_compressed(\n        cache_file,\n        vectors=vectors,\n        metadata=np.array(json.dumps(chunks))\n    )"
+    },
+    {
+        "type": "function",
+        "name": "load_cached_embeddings",
+        "file": "src/repopilot/embedding_cache.py",
+        "start_line": 54,
+        "end_line": 79,
+        "source_code": "def load_cached_embeddings(\n    file_path: str,\n    storage_path: str | Path\n) -> list[dict]:\n    \"\"\"Load previously saved embeddings for one source file.\"\"\"\n\n    cache_file = (\n        Path(storage_path)\n        / \"embeddings\"\n        / get_cache_filename(file_path)\n    )\n\n    if not cache_file.exists():\n        return []\n\n    with np.load(cache_file, allow_pickle=False) as data:\n        vectors = data[\"vectors\"]\n        chunks = json.loads(str(data[\"metadata\"].item()))\n\n    return [\n        {\n            \"chunk\": chunk,\n            \"embedding\": vector\n        }\n        for chunk, vector in zip(chunks, vectors)\n    ]"
+    },
+    {
+        "type": "class",
+        "name": "RepoPilotEngine",
+        "file": "src/repopilot/engine.py",
+        "start_line": 24,
+        "end_line": 176,
+        "source_code": "class RepoPilotEngine:\n    \"\"\"Main engine that coordinates repository understanding.\"\"\"\n\n    def __init__(self, embedding_model=None):\n\n        if embedding_model is None:\n            embedding_model = load_embedding_model()\n\n        self.embedding_model = embedding_model\n        self.index = None\n        self.metadata = []\n\n    def index_repository(\n        self,\n        root_path: str | Path,\n        storage_path: str | Path | None = None\n    ) -> int:\n        \"\"\"Index a repository, reusing unchanged file embeddings.\"\"\"\n\n        chunks = chunk_repository(root_path)\n\n        if not chunks:\n            raise ValueError(\"No code chunks found in repository.\")\n\n        # Without persistent storage, perform a normal full indexing.\n        if storage_path is None:\n            embedded_chunks = generate_embeddings(\n                chunks,\n                self.embedding_model\n            )\n\n        else:\n            storage_path = Path(storage_path)\n\n            previous_hashes = load_file_hashes(storage_path)\n\n            changes = detect_changes(\n                root_path,\n                previous_hashes\n            )\n\n            current_hashes = changes[\"current_hashes\"]\n\n            # Group code chunks by their source file.\n            chunks_by_file = defaultdict(list)\n\n            for chunk in chunks:\n                chunks_by_file[chunk[\"file\"]].append(chunk)\n\n            embedded_chunks = []\n\n            # Process every currently existing Python file.\n            for file_path, file_hash in current_hashes.items():\n\n                file_chunks = chunks_by_file.get(file_path, [])\n\n                # Remove stale cache if the file has no code chunks.\n                if not file_chunks:\n                    save_cached_embeddings(\n                        file_path,\n                        [],\n                        storage_path\n                    )\n                    continue\n\n                unchanged = (\n                    previous_hashes.get(file_path) == file_hash\n                )\n\n                cached = []\n\n                if unchanged:\n                    cached = load_cached_embeddings(\n                        file_path,\n                        storage_path\n                    )\n\n                if cached:\n                    # Reuse previously generated embeddings.\n                    embedded_chunks.extend(cached)\n\n                else:\n                    # Generate embeddings for new or changed files.\n                    new_embeddings = generate_embeddings(\n                        file_chunks,\n                        self.embedding_model\n                    )\n\n                    save_cached_embeddings(\n                        file_path,\n                        new_embeddings,\n                        storage_path\n                    )\n\n                    embedded_chunks.extend(new_embeddings)\n\n            # Remove cache entries belonging to deleted files.\n            for file_path in changes[\"deleted\"]:\n                save_cached_embeddings(\n                    file_path,\n                    [],\n                    storage_path\n                )\n\n            if not embedded_chunks:\n                raise ValueError(\"No code chunks found in repository.\")\n\n        self.index, self.metadata = create_vector_index(\n            embedded_chunks\n        )\n\n        # Save hashes only after successful index creation.\n        if storage_path is not None:\n            save_file_hashes(\n                current_hashes,\n                storage_path\n            )\n\n        return len(self.metadata)\n\n    def save_index(self, storage_path: str | Path) -> None:\n        \"\"\"Save the repository index to disk.\"\"\"\n\n        if self.index is None:\n            raise RuntimeError(\"No repository index available.\")\n\n        save_vector_store(\n            index=self.index,\n            metadata=self.metadata,\n            storage_path=storage_path\n        )\n\n    def load_index(self, storage_path: str | Path) -> None:\n        \"\"\"Load a previously saved repository index.\"\"\"\n\n        self.index, self.metadata = load_vector_store(storage_path)\n\n    def ask(self, query: str, client=None, top_k: int = 5) -> str:\n        \"\"\"Answer questions about the indexed repository.\"\"\"\n\n        if self.index is None:\n            raise RuntimeError(\n                \"Repository has not been indexed yet.\"\n            )\n\n        return ask_repository(\n            query=query,\n            embedding_model=self.embedding_model,\n            index=self.index,\n            metadata=self.metadata,\n            client=client,\n            top_k=top_k\n        )"
+    },
+    {
+        "type": "function",
+        "name": "calculate_file_hash",
+        "file": "src/repopilot/file_tracker.py",
+        "start_line": 6,
+        "end_line": 17,
+        "source_code": "def calculate_file_hash(file_path: str | Path) -> str:\n    \"\"\"Calculate the SHA-256 hash of a file.\"\"\"\n\n    file_path = Path(file_path)\n\n    sha256 = hashlib.sha256()\n\n    with file_path.open(\"rb\") as file:\n        for block in iter(lambda: file.read(4096), b\"\"):\n            sha256.update(block)\n\n    return sha256.hexdigest()"
+    },
+    {
+        "type": "function",
+        "name": "bfs",
+        "file": "src/repopilot/graph_traversal.py",
+        "start_line": 5,
+        "end_line": 22,
+        "source_code": "def bfs(graph: dict[str, list[str]], start: str) -> list[str]:\n    if start not in graph:\n        return []\n\n    visited = {start}\n    queue = deque([start])\n    traversal_order = []\n\n    while queue:\n        current = queue.popleft()\n        traversal_order.append(current)\n\n        for neighbor in graph.get(current, []):\n            if neighbor not in visited:\n                visited.add(neighbor)\n                queue.append(neighbor)\n\n    return traversal_order"
+    },
+    {
+        "type": "function",
+        "name": "dfs",
+        "file": "src/repopilot/graph_traversal.py",
+        "start_line": 24,
+        "end_line": 43,
+        "source_code": "def dfs(graph: dict[str, list[str]], start: str) -> list[str]:\n    if start not in graph:\n        return []\n\n    visited = set()\n    stack = [start]\n    traversal_order = []\n\n    while stack:\n        current = stack.pop()\n\n        if current not in visited:\n            visited.add(current)\n            traversal_order.append(current)\n\n            for neighbor in reversed(graph.get(current, [])):\n                if neighbor not in visited:\n                    stack.append(neighbor)\n\n    return traversal_order"
+    },
+    {
+        "type": "function",
+        "name": "save_file_hashes",
+        "file": "src/repopilot/hash_store.py",
+        "start_line": 6,
+        "end_line": 18,
+        "source_code": "def save_file_hashes(\n    hashes: dict[str, str],\n    storage_path: str | Path\n) -> None:\n    \"\"\"Save file hashes to a JSON file.\"\"\"\n\n    storage_path = Path(storage_path)\n    storage_path.mkdir(parents=True, exist_ok=True)\n\n    hash_file = storage_path / \"file_hashes.json\"\n\n    with hash_file.open(\"w\", encoding=\"utf-8\") as file:\n        json.dump(hashes, file, indent=4)"
+    },
+    {
+        "type": "function",
+        "name": "load_file_hashes",
+        "file": "src/repopilot/hash_store.py",
+        "start_line": 21,
+        "end_line": 32,
+        "source_code": "def load_file_hashes(\n    storage_path: str | Path\n) -> dict[str, str]:\n    \"\"\"Load previously saved file hashes.\"\"\"\n\n    hash_file = Path(storage_path) / \"file_hashes.json\"\n\n    if not hash_file.exists():\n        return {}\n\n    with hash_file.open(\"r\", encoding=\"utf-8\") as file:\n        return json.load(file)"
+    },
+    {
+        "type": "function",
+        "name": "generate_answer",
+        "file": "src/repopilot/llm_client.py",
+        "start_line": 7,
+        "end_line": 60,
+        "source_code": "def generate_answer(prompt: str, client=None) -> str:\n    \"\"\"Generate an answer using the Gemini API.\"\"\"\n\n    if not prompt.strip():\n        raise ValueError(\"Prompt cannot be empty.\")\n\n    if client is None:\n        load_dotenv()\n\n        api_key = os.getenv(\"GEMINI_API_KEY\")\n\n        if not api_key:\n            raise RuntimeError(\n                \"GEMINI_API_KEY not found. Check your .env file.\"\n            )\n\n        client = genai.Client(api_key=api_key)\n\n    model_name = os.getenv(\"GEMINI_MODEL\", \"gemini-3.8-flash\")\n\n    try:\n        response = client.models.generate_content(\n            model=model_name,\n            contents=prompt\n        )\n\n    except Exception as exc:\n        status_code = getattr(exc, \"code\", None)\n\n        if status_code == 503 or (\n            isinstance(status_code, int) and status_code >= 500\n        ):\n            message = \"Gemini service is temporarily unavailable. Please retry.\"\n\n        elif status_code == 429:\n            message = \"Gemini request limit or quota reached. Please try later.\"\n\n        elif status_code in (401, 403):\n            message = \"Gemini authentication or permission error. Check API access.\"\n\n        elif status_code == 404:\n            message = \"Gemini model not found. Check your GEMINI_MODEL setting.\"\n\n        else:\n            message = f\"Gemini API request failed: {exc}\"\n\n        raise RuntimeError(message) from exc\n\n    answer = response.text\n\n    if not answer:\n        raise RuntimeError(\"Gemini returned an empty response.\")\n\n    return answer.strip()"
+    },
+    {
+        "type": "function",
+        "name": "ask_repository",
+        "file": "src/repopilot/pipeline.py",
+        "start_line": 7,
+        "end_line": 38,
+        "source_code": "def ask_repository(\n    query: str,\n    embedding_model,\n    index,\n    metadata: list[dict],\n    client=None,\n    top_k: int = 5\n) -> str:\n    \"\"\"Answer a developer's question about a repository.\"\"\"\n\n    # Step 1: Retrieve relevant code.\n    search_results = semantic_code_search(\n        query=query,\n        model=embedding_model,\n        index=index,\n        metadata=metadata,\n        top_k=top_k\n    )\n\n    # Step 2: Build the RAG prompt.\n    prompt = build_rag_prompt(\n        query=query,\n        search_results=search_results\n    )\n\n    # Step 3: Generate the answer using the LLM.\n    answer = generate_answer(\n        prompt=prompt,\n        client=client\n    )\n\n    return answer"
+    },
+    {
+        "type": "function",
+        "name": "build_rag_prompt",
+        "file": "src/repopilot/rag.py",
+        "start_line": 2,
+        "end_line": 54,
+        "source_code": "def build_rag_prompt(query: str, search_results: list[dict]) -> str:\n    \"\"\"Build an LLM prompt using retrieved repository code.\"\"\"\n\n    if not query.strip():\n        raise ValueError(\"Query cannot be empty.\")\n\n    if not search_results:\n        return (\n            \"You are an AI software engineering assistant.\\n\"\n            \"No relevant repository code was found.\\n\"\n            f\"Developer Question: {query}\\n\"\n            \"Explain that there is insufficient repository context.\"\n        )\n\n    context_parts = []\n\n    for result in search_results:\n        chunk = result[\"chunk\"]\n\n        file_name = chunk.get(\"file\", \"Unknown file\")\n        function_name = chunk.get(\"name\", \"Unknown symbol\")\n        code = chunk.get(\"source_code\", \"\")\n\n        context = (\n            f\"File: {file_name}\\n\"\n            f\"Function/Class: {function_name}\\n\"\n            f\"Code:\\n{code}\"\n        )\n\n        context_parts.append(context)\n\n    repository_context = \"\\n\\n\".join(context_parts)\n\n    prompt = f\"\"\"\nYou are an AI software engineering assistant.\n\nAnswer the developer's question using only the\nprovided repository context.\n\nRepository Context:\n{repository_context}\n\nDeveloper Question:\n{query}\n\nInstructions:\n- Explain using the retrieved code.\n- Mention relevant file and function names.\n- Do not invent information.\n- If the context is insufficient, say so.\n\"\"\"\n\n    return prompt.strip()"
+    },
+    {
+        "type": "function",
+        "name": "analyze_repository",
+        "file": "src/repopilot/repository_analyzer.py",
+        "start_line": 7,
+        "end_line": 34,
+        "source_code": "def analyze_repository(root_path: str | Path) -> list[dict]:\n    \"\"\"Scan a repository and collect AST metadata for all valid Python files.\"\"\"\n    root = Path(root_path)\n    python_files = scan_repository(root)\n    results: list[dict] = []\n\n    for file_path in python_files:\n        source_code = read_source_file(file_path)\n        if source_code is None:\n            continue\n\n        try:\n            file_metadata = extract_metadata(source_code)\n        except SyntaxError as error:\n            print(f\"Syntax error in {file_path}: {error}\")\n            continue\n        except ValueError as error:\n            print(f\"Could not parse {file_path}: {error}\")\n            continue\n\n        relative_path = str(file_path.relative_to(root))\n        for item in file_metadata:\n            results.append({\n                \"file\": relative_path,\n                **item,\n            })\n\n    return results"
+    },
+    {
+        "type": "function",
+        "name": "build_reverse_graph",
+        "file": "src/repopilot/reverse_dependency.py",
+        "start_line": 2,
+        "end_line": 17,
+        "source_code": "def build_reverse_graph(graph: dict[str, list[str]]) -> dict[str, list[str]]:\n    reverse_graph = {}\n\n    for caller, callees in graph.items():\n\n        if caller not in reverse_graph:\n            reverse_graph[caller] = []\n\n        for callee in callees:\n\n            if callee not in reverse_graph:\n                reverse_graph[callee] = []\n\n            reverse_graph[callee].append(caller)\n\n    return reverse_graph"
+    },
+    {
+        "type": "function",
+        "name": "find_affected_functions",
+        "file": "src/repopilot/reverse_dependency.py",
+        "start_line": 22,
+        "end_line": 33,
+        "source_code": "def find_affected_functions(\n    graph: dict[str, list[str]],\n    changed_function: str\n) -> list[str]:\n    reverse_graph = build_reverse_graph(graph)\n\n    affected_functions = bfs(reverse_graph, changed_function)\n\n    # Exclude the function that was changed\n    affected_functions.remove(changed_function)\n\n    return affected_functions"
+    },
+    {
+        "type": "function",
+        "name": "scan_repository",
+        "file": "src/repopilot/scanner.py",
+        "start_line": 5,
+        "end_line": 24,
+        "source_code": "def scan_repository(root_path):\n    root = Path(root_path)\n\n    ignored_dirs = {\n        \".venv\",\n        \".git\",\n        \"__pycache__\",\n        \"venv\",\n        \"node_modules\"\n    }\n\n    python_files = []\n\n    for item in root.rglob(\"*.py\"):\n        if any(folder in ignored_dirs for folder in item.parts):\n            continue\n\n        python_files.append(item)\n\n    return python_files"
+    },
+    {
+        "type": "function",
+        "name": "read_source_file",
+        "file": "src/repopilot/scanner.py",
+        "start_line": 27,
+        "end_line": 35,
+        "source_code": "def read_source_file(file_path):\n\n    try:\n        content = Path(file_path).read_text(encoding=\"utf-8\")\n        return content\n\n    except (OSError, UnicodeDecodeError) as error:\n        print(f\"Could not read {file_path}: {error}\")\n        return None"
+    },
+    {
+        "type": "function",
+        "name": "search_code",
+        "file": "src/repopilot/search.py",
+        "start_line": 7,
+        "end_line": 25,
+        "source_code": "def search_code(\n    metadata: list[dict],\n    query: str,\n    symbol_type: str | None = None\n) -> list[dict]:\n\n    if not query.strip():\n        return []\n\n    results = []\n    query = query.lower()\n\n    for item in metadata:\n        name = item[\"name\"].lower()\n\n        if query in name and (symbol_type is None or item[\"type\"] == symbol_type):\n            results.append(item)\n\n    return results"
+    },
+    {
+        "type": "function",
+        "name": "search_repository",
+        "file": "src/repopilot/search.py",
+        "start_line": 28,
+        "end_line": 36,
+        "source_code": "def search_repository(\n    root_path: str | Path,\n    query: str,\n    symbol_type: str | None = None\n) -> list[dict]:\n\n    metadata = analyze_repository(root_path)\n\n    return search_code(metadata, query, symbol_type)"
+    },
+    {
+        "type": "function",
+        "name": "semantic_code_search",
+        "file": "src/repopilot/semantic_search.py",
+        "start_line": 5,
+        "end_line": 53,
+        "source_code": "def semantic_code_search(\n    query: str,\n    model,\n    index,\n    metadata: list[dict],\n    top_k: int = 5\n) -> list[dict]:\n    \"\"\"Find code chunks semantically similar to a developer query.\"\"\"\n\n    if not query.strip():\n        return []\n\n    if top_k <= 0:\n        raise ValueError(\"top_k must be greater than zero.\")\n\n    if index.ntotal == 0:\n        return []\n\n    # Convert the developer's question into an embedding.\n    query_embedding = model.encode(\n        [query],\n        convert_to_numpy=True,\n        normalize_embeddings=True\n    )\n\n    query_vector = np.asarray(\n        query_embedding,\n        dtype=np.float32\n    )\n\n    # Search the vector index.\n    scores, indices = index.search(\n        query_vector,\n        min(top_k, index.ntotal)\n    )\n\n    results = []\n\n    for score, position in zip(scores[0], indices[0]):\n\n        if position < 0 or position >= len(metadata):\n            continue\n\n        results.append({\n            \"chunk\": metadata[int(position)],\n            \"score\": float(score)\n        })\n\n    return results"
+    },
+    {
+        "type": "class",
+        "name": "NumpyVectorIndex",
+        "file": "src/repopilot/vector_store.py",
+        "start_line": 8,
+        "end_line": 36,
+        "source_code": "class NumpyVectorIndex:\n    \"\"\"Simple vector index using NumPy.\"\"\"\n\n    def __init__(self, dimension: int):\n        self.d = dimension\n        self.vectors = np.empty((0, dimension), dtype=np.float32)\n\n    @property\n    def ntotal(self) -> int:\n        return len(self.vectors)\n\n    def add(self, vectors: np.ndarray) -> None:\n        if vectors.ndim != 2 or vectors.shape[1] != self.d:\n            raise ValueError(\"Invalid vector dimensions.\")\n\n        self.vectors = np.vstack((self.vectors, vectors))\n\n    def search(self, query: np.ndarray, k: int):\n        if query.ndim != 2 or query.shape[1] != self.d:\n            raise ValueError(\"Invalid query dimensions.\")\n\n        scores = query @ self.vectors.T\n\n        k = min(k, self.ntotal)\n\n        indices = np.argsort(-scores, axis=1)[:, :k]\n        distances = np.take_along_axis(scores, indices, axis=1)\n\n        return distances, indices"
+    },
+    {
+        "type": "function",
+        "name": "create_vector_index",
+        "file": "src/repopilot/vector_store.py",
+        "start_line": 39,
+        "end_line": 58,
+        "source_code": "def create_vector_index(embedded_chunks: list[dict]) -> tuple:\n    \"\"\"Create a searchable vector index from code embeddings.\"\"\"\n\n    if not embedded_chunks:\n        raise ValueError(\"No embeddings provided.\")\n\n    vectors = np.asarray(\n        [item[\"embedding\"] for item in embedded_chunks],\n        dtype=np.float32\n    )\n\n    if vectors.ndim != 2:\n        raise ValueError(\"Embeddings must have consistent dimensions.\")\n\n    index = NumpyVectorIndex(vectors.shape[1])\n    index.add(vectors)\n\n    metadata = [item[\"chunk\"] for item in embedded_chunks]\n\n    return index, metadata"
+    },
+    {
+        "type": "function",
+        "name": "save_vector_store",
+        "file": "src/repopilot/vector_store.py",
+        "start_line": 61,
+        "end_line": 74,
+        "source_code": "def save_vector_store(index, metadata: list[dict], storage_path):\n    \"\"\"Save vectors and their metadata.\"\"\"\n\n    storage_path = Path(storage_path)\n    storage_path.mkdir(parents=True, exist_ok=True)\n\n    np.save(storage_path / \"vectors.npy\", index.vectors)\n\n    with open(\n        storage_path / \"metadata.json\",\n        \"w\",\n        encoding=\"utf-8\"\n    ) as file:\n        json.dump(metadata, file, indent=4)"
+    },
+    {
+        "type": "function",
+        "name": "load_vector_store",
+        "file": "src/repopilot/vector_store.py",
+        "start_line": 77,
+        "end_line": 94,
+        "source_code": "def load_vector_store(storage_path):\n    \"\"\"Load vectors and metadata.\"\"\"\n\n    storage_path = Path(storage_path)\n\n    vectors = np.load(storage_path / \"vectors.npy\")\n\n    index = NumpyVectorIndex(vectors.shape[1])\n    index.add(vectors)\n\n    with open(\n        storage_path / \"metadata.json\",\n        \"r\",\n        encoding=\"utf-8\"\n    ) as file:\n        metadata = json.load(file)\n\n    return index, metadata"
+    },
+    {
+        "type": "function",
+        "name": "main",
+        "file": "src/repopilot/__main__.py",
+        "start_line": 8,
+        "end_line": 88,
+        "source_code": "def main():\n    parser = argparse.ArgumentParser(\n        description=\"RepoPilot - AI Software Engineering Agent\"\n    )\n\n    subparsers = parser.add_subparsers(\n        dest=\"command\",\n        required=True\n    )\n\n    index_parser = subparsers.add_parser(\n        \"index\",\n        help=\"Index a Python repository\"\n    )\n\n    index_parser.add_argument(\n        \"repository\",\n        nargs=\"?\",\n        type=Path,\n        default=Path(\".\"),\n        help=\"Path to the repository\"\n    )\n\n    index_parser.add_argument(\n        \"--storage\",\n        type=Path,\n        default=Path(\".repopilot\"),\n        help=\"Directory to save the vector index\"\n    )\n\n    ask_parser = subparsers.add_parser(\n        \"ask\",\n        help=\"Ask a question about an indexed repository\"\n    )\n\n    ask_parser.add_argument(\n        \"query\",\n        help=\"Question about the repository\"\n    )\n\n    ask_parser.add_argument(\n        \"--storage\",\n        type=Path,\n        default=Path(\".repopilot\"),\n        help=\"Directory containing the saved vector index\"\n    )\n\n    args = parser.parse_args()\n\n    try:\n        engine = RepoPilotEngine()\n\n        if args.command == \"index\":\n\n            print(\"Indexing repository...\")\n\n            count = engine.index_repository(\n                args.repository,\n                storage_path=args.storage\n                )\n\n            engine.save_index(args.storage)\n\n            print(f\"Successfully indexed {count} code chunks.\")\n            print(f\"Index saved at: {args.storage.resolve()}\")\n\n        elif args.command == \"ask\":\n\n            print(\"Loading repository index...\")\n\n            engine.load_index(args.storage)\n\n            print(\"Searching repository...\")\n\n            answer = engine.ask(args.query)\n\n            print(\"\\nRepoPilot Answer:\")\n            print(answer)\n\n    except (RuntimeError, ValueError, OSError) as error:\n        print(f\"\\nError: {error}\")"
+    },
+    {
+        "type": "function",
+        "name": "test_detect_added_file",
+        "file": "tests/test_change_detctor.py",
+        "start_line": 5,
+        "end_line": 10,
+        "source_code": "def test_detect_added_file(tmp_path):\n    (tmp_path / \"main.py\").write_text(\"print('Hello')\")\n\n    result = detect_changes(tmp_path, {})\n\n    assert result[\"added\"] == [\"main.py\"]"
+    },
+    {
+        "type": "function",
+        "name": "test_detect_modified_file",
+        "file": "tests/test_change_detctor.py",
+        "start_line": 13,
+        "end_line": 21,
+        "source_code": "def test_detect_modified_file(tmp_path):\n    file_path = tmp_path / \"main.py\"\n    file_path.write_text(\"print('Hello')\")\n\n    previous_hashes = {\"main.py\": \"old_hash\"}\n\n    result = detect_changes(tmp_path, previous_hashes)\n\n    assert result[\"modified\"] == [\"main.py\"]"
+    },
+    {
+        "type": "function",
+        "name": "test_detect_unchanged_file",
+        "file": "tests/test_change_detctor.py",
+        "start_line": 24,
+        "end_line": 36,
+        "source_code": "def test_detect_unchanged_file(tmp_path):\n    file_path = tmp_path / \"main.py\"\n    file_path.write_text(\"print('Hello')\")\n\n    from repopilot.file_tracker import calculate_file_hash\n\n    previous_hashes = {\n        \"main.py\": calculate_file_hash(file_path)\n    }\n\n    result = detect_changes(tmp_path, previous_hashes)\n\n    assert result[\"unchanged\"] == [\"main.py\"]"
+    },
+    {
+        "type": "function",
+        "name": "test_detect_deleted_file",
+        "file": "tests/test_change_detctor.py",
+        "start_line": 39,
+        "end_line": 44,
+        "source_code": "def test_detect_deleted_file(tmp_path):\n    previous_hashes = {\"deleted.py\": \"old_hash\"}\n\n    result = detect_changes(tmp_path, previous_hashes)\n\n    assert result[\"deleted\"] == [\"deleted.py\"]"
+    },
+    {
+        "type": "function",
+        "name": "test_detect_multiple_changes",
+        "file": "tests/test_change_detctor.py",
+        "start_line": 47,
+        "end_line": 65,
+        "source_code": "def test_detect_multiple_changes(tmp_path):\n    (tmp_path / \"new.py\").write_text(\"x = 10\")\n    (tmp_path / \"modified.py\").write_text(\"x = 20\")\n    (tmp_path / \"same.py\").write_text(\"x = 30\")\n\n    from repopilot.file_tracker import calculate_file_hash\n\n    previous_hashes = {\n        \"modified.py\": \"old_hash\",\n        \"same.py\": calculate_file_hash(tmp_path / \"same.py\"),\n        \"deleted.py\": \"old_hash\"\n    }\n\n    result = detect_changes(tmp_path, previous_hashes)\n\n    assert result[\"added\"] == [\"new.py\"]\n    assert result[\"modified\"] == [\"modified.py\"]\n    assert result[\"unchanged\"] == [\"same.py\"]\n    assert result[\"deleted\"] == [\"deleted.py\"]"
+    },
+    {
+        "type": "function",
+        "name": "test_chunk_repository",
+        "file": "tests/test_chunking.py",
+        "start_line": 5,
+        "end_line": 24,
+        "source_code": "def test_chunk_repository(tmp_path):\n    source = \"\"\"\ndef calculate_total(price, quantity):\n    return price * quantity\n\n\nclass ShoppingCart:\n    def checkout(self):\n        print(\"Checkout\")\n\"\"\"\n\n    (tmp_path / \"sample.py\").write_text(source, encoding=\"utf-8\")\n\n    chunks = chunk_repository(tmp_path)\n\n    assert len(chunks) == 2\n    assert chunks[0][\"name\"] == \"calculate_total\"\n    assert chunks[0][\"type\"] == \"function\"\n    assert chunks[1][\"name\"] == \"ShoppingCart\"\n    assert chunks[1][\"type\"] == \"class\""
+    },
+    {
+        "type": "function",
+        "name": "test_empty_repository",
+        "file": "tests/test_chunking.py",
+        "start_line": 27,
+        "end_line": 30,
+        "source_code": "def test_empty_repository(tmp_path):\n    chunks = chunk_repository(tmp_path)\n\n    assert chunks == []"
+    },
+    {
+        "type": "function",
+        "name": "test_extract_single_function",
+        "file": "tests/test_context_extractor.py",
+        "start_line": 10,
+        "end_line": 22,
+        "source_code": "def test_extract_single_function():\n    source_code = (\n        \"def greet():\\n\"\n        \"    print('Hello')\\n\"\n    )\n\n    result = extract_function_context(source_code)\n\n    assert len(result) == 1\n    assert result[0][\"name\"] == \"greet\"\n    assert result[0][\"start_line\"] == 1\n    assert result[0][\"end_line\"] == 2\n    assert \"print('Hello')\" in result[0][\"source_code\"]"
+    },
+    {
+        "type": "function",
+        "name": "test_extract_multiple_functions",
+        "file": "tests/test_context_extractor.py",
+        "start_line": 25,
+        "end_line": 38,
+        "source_code": "def test_extract_multiple_functions():\n    source_code = (\n        \"def greet():\\n\"\n        \"    print('Hello')\\n\"\n        \"\\n\"\n        \"def goodbye():\\n\"\n        \"    print('Bye')\\n\"\n    )\n\n    result = extract_function_context(source_code)\n\n    assert len(result) == 2\n    assert result[0][\"name\"] == \"greet\"\n    assert result[1][\"name\"] == \"goodbye\""
+    },
+    {
+        "type": "function",
+        "name": "test_extract_async_function",
+        "file": "tests/test_context_extractor.py",
+        "start_line": 41,
+        "end_line": 50,
+        "source_code": "def test_extract_async_function():\n    source_code = (\n        \"async def fetch_data():\\n\"\n        \"    return 'data'\\n\"\n    )\n\n    result = extract_function_context(source_code)\n\n    assert len(result) == 1\n    assert result[0][\"name\"] == \"fetch_data\""
+    },
+    {
+        "type": "function",
+        "name": "test_no_functions",
+        "file": "tests/test_context_extractor.py",
+        "start_line": 53,
+        "end_line": 58,
+        "source_code": "def test_no_functions():\n    source_code = \"x = 10\\nprint(x)\"\n\n    result = extract_function_context(source_code)\n\n    assert result == []"
+    },
+    {
+        "type": "function",
+        "name": "test_nested_function",
+        "file": "tests/test_context_extractor.py",
+        "start_line": 61,
+        "end_line": 71,
+        "source_code": "def test_nested_function():\n    source_code = (\n        \"def outer():\\n\"\n        \"    def inner():\\n\"\n        \"        return 10\\n\"\n        \"    return inner()\\n\"\n    )\n\n    result = extract_function_context(source_code)\n\n    assert [item[\"name\"] for item in result] == [\"outer\", \"inner\"]"
+    },
+    {
+        "type": "function",
+        "name": "test_extract_single_class",
+        "file": "tests/test_context_extractor.py",
+        "start_line": 73,
+        "end_line": 86,
+        "source_code": "def test_extract_single_class():\n    source_code = (\n        \"class Student:\\n\"\n        \"    def greet(self):\\n\"\n        \"        print('Hello')\\n\"\n    )\n\n    result = extract_class_context(source_code)\n\n    assert len(result) == 1\n    assert result[0][\"name\"] == \"Student\"\n    assert result[0][\"start_line\"] == 1\n    assert result[0][\"end_line\"] == 3\n    assert \"def greet(self)\" in result[0][\"source_code\"]"
+    },
+    {
+        "type": "function",
+        "name": "test_extract_multiple_classes",
+        "file": "tests/test_context_extractor.py",
+        "start_line": 89,
+        "end_line": 102,
+        "source_code": "def test_extract_multiple_classes():\n    source_code = (\n        \"class Student:\\n\"\n        \"    pass\\n\"\n        \"\\n\"\n        \"class Teacher:\\n\"\n        \"    pass\\n\"\n    )\n\n    result = extract_class_context(source_code)\n\n    assert len(result) == 2\n    assert result[0][\"name\"] == \"Student\"\n    assert result[1][\"name\"] == \"Teacher\""
+    },
+    {
+        "type": "function",
+        "name": "test_extract_nested_class",
+        "file": "tests/test_context_extractor.py",
+        "start_line": 105,
+        "end_line": 117,
+        "source_code": "def test_extract_nested_class():\n    source_code = (\n        \"class Outer:\\n\"\n        \"    class Inner:\\n\"\n        \"        pass\\n\"\n    )\n\n    result = extract_class_context(source_code)\n\n    assert [item[\"name\"] for item in result] == [\n        \"Outer\",\n        \"Inner\"\n    ]"
+    },
+    {
+        "type": "function",
+        "name": "test_no_classes",
+        "file": "tests/test_context_extractor.py",
+        "start_line": 120,
+        "end_line": 128,
+        "source_code": "def test_no_classes():\n    source_code = (\n        \"def greet():\\n\"\n        \"    print('Hello')\\n\"\n    )\n\n    result = extract_class_context(source_code)\n\n    assert result == []"
+    },
+    {
+        "type": "function",
+        "name": "test_class_source_code",
+        "file": "tests/test_context_extractor.py",
+        "start_line": 131,
+        "end_line": 140,
+        "source_code": "def test_class_source_code():\n    source_code = (\n        \"class Calculator:\\n\"\n        \"    def add(self, a, b):\\n\"\n        \"        return a + b\\n\"\n    )\n\n    result = extract_class_context(source_code)\n\n    assert \"return a + b\" in result[0][\"source_code\"]"
+    },
+    {
+        "type": "function",
+        "name": "test_extract_code_context",
+        "file": "tests/test_context_extractor.py",
+        "start_line": 142,
+        "end_line": 166,
+        "source_code": "def test_extract_code_context():\n    source_code = (\n        \"class Calculator:\\n\"\n        \"    def add(self, a, b):\\n\"\n        \"        return a + b\\n\"\n        \"\\n\"\n        \"def greet():\\n\"\n        \"    print('Hello')\\n\"\n    )\n\n    result = extract_code_context(\n        source_code,\n        \"calculator.py\"\n    )\n\n    assert result[\"file\"] == \"calculator.py\"\n    assert len(result[\"symbols\"]) == 3\n\n    assert result[\"symbols\"][0][\"type\"] == \"class\"\n    assert result[\"symbols\"][0][\"name\"] == \"Calculator\"\n\n    assert result[\"symbols\"][1][\"type\"] == \"function\"\n    assert result[\"symbols\"][1][\"name\"] == \"add\"\n\n    assert result[\"symbols\"][2][\"name\"] == \"greet\""
+    },
+    {
+        "type": "function",
+        "name": "test_extract_empty_file_context",
+        "file": "tests/test_context_extractor.py",
+        "start_line": 169,
+        "end_line": 175,
+        "source_code": "def test_extract_empty_file_context():\n    result = extract_code_context(\"\", \"empty.py\")\n\n    assert result == {\n        \"file\": \"empty.py\",\n        \"symbols\": []\n    }"
+    },
+    {
+        "type": "function",
+        "name": "test_symbols_are_sorted_by_line",
+        "file": "tests/test_context_extractor.py",
+        "start_line": 178,
+        "end_line": 194,
+        "source_code": "def test_symbols_are_sorted_by_line():\n    source_code = (\n        \"def first():\\n\"\n        \"    pass\\n\"\n        \"\\n\"\n        \"class Second:\\n\"\n        \"    pass\\n\"\n    )\n\n    result = extract_code_context(source_code, \"sample.py\")\n\n    lines = [\n        item[\"start_line\"]\n        for item in result[\"symbols\"]\n    ]\n\n    assert lines == sorted(lines)"
+    },
+    {
+        "type": "function",
+        "name": "test_extract_repository_context",
+        "file": "tests/test_context_extractor.py",
+        "start_line": 196,
+        "end_line": 218,
+        "source_code": "def test_extract_repository_context(tmp_path):\n    (tmp_path / \"main.py\").write_text(\n        \"def greet():\\n\"\n        \"    print('Hello')\\n\",\n        encoding=\"utf-8\"\n    )\n\n    (tmp_path / \"payment.py\").write_text(\n        \"class Payment:\\n\"\n        \"    def process(self):\\n\"\n        \"        pass\\n\",\n        encoding=\"utf-8\"\n    )\n\n    result = extract_repository_context(tmp_path)\n\n    assert len(result[\"files\"]) == 2\n\n    file_names = {\n        item[\"file\"] for item in result[\"files\"]\n    }\n\n    assert file_names == {\"main.py\", \"payment.py\"}"
+    },
+    {
+        "type": "function",
+        "name": "test_extract_nested_repository_context",
+        "file": "tests/test_context_extractor.py",
+        "start_line": 221,
+        "end_line": 234,
+        "source_code": "def test_extract_nested_repository_context(tmp_path):\n    utils = tmp_path / \"utils\"\n    utils.mkdir()\n\n    (utils / \"calculator.py\").write_text(\n        \"def add(a, b):\\n\"\n        \"    return a + b\\n\",\n        encoding=\"utf-8\"\n    )\n\n    result = extract_repository_context(tmp_path)\n\n    assert len(result[\"files\"]) == 1\n    assert result[\"files\"][0][\"file\"] == \"utils/calculator.py\""
+    },
+    {
+        "type": "function",
+        "name": "test_skip_invalid_python_file",
+        "file": "tests/test_context_extractor.py",
+        "start_line": 237,
+        "end_line": 252,
+        "source_code": "def test_skip_invalid_python_file(tmp_path):\n    (tmp_path / \"valid.py\").write_text(\n        \"def greet():\\n\"\n        \"    pass\\n\",\n        encoding=\"utf-8\"\n    )\n\n    (tmp_path / \"invalid.py\").write_text(\n        \"def broken(\\n\",\n        encoding=\"utf-8\"\n    )\n\n    result = extract_repository_context(tmp_path)\n\n    assert len(result[\"files\"]) == 1\n    assert result[\"files\"][0][\"file\"] == \"valid.py\""
+    },
+    {
+        "type": "function",
+        "name": "test_empty_repository_context",
+        "file": "tests/test_context_extractor.py",
+        "start_line": 255,
+        "end_line": 261,
+        "source_code": "def test_empty_repository_context(tmp_path):\n    result = extract_repository_context(tmp_path)\n\n    assert result == {\n        \"root\": str(tmp_path),\n        \"files\": []\n    }"
+    },
+    {
+        "type": "function",
+        "name": "test_build_function_index",
+        "file": "tests/test_cross_file_analyzer.py",
+        "start_line": 10,
+        "end_line": 28,
+        "source_code": "def test_build_function_index(tmp_path):\n    main_file = tmp_path / \"main.py\"\n    main_file.write_text(\n        \"def checkout():\\n\"\n        \"    pass\\n\",\n        encoding=\"utf-8\"\n    )\n\n    utils_file = tmp_path / \"utils.py\"\n    utils_file.write_text(\n        \"def calculate_total():\\n\"\n        \"    pass\\n\",\n        encoding=\"utf-8\"\n    )\n\n    result = build_function_index(tmp_path)\n\n    assert result[\"main\"][\"functions\"] == [\"checkout\"]\n    assert result[\"utils\"][\"functions\"] == [\"calculate_total\"]"
+    },
+    {
+        "type": "function",
+        "name": "test_module_name_with_src_directory",
+        "file": "tests/test_cross_file_analyzer.py",
+        "start_line": 31,
+        "end_line": 38,
+        "source_code": "def test_module_name_with_src_directory(tmp_path):\n    file_path = tmp_path / \"src\" / \"repopilot\" / \"scanner.py\"\n    file_path.parent.mkdir(parents=True)\n    file_path.write_text(\"\", encoding=\"utf-8\")\n\n    result = get_module_name(file_path, tmp_path)\n\n    assert result == \"repopilot.scanner\""
+    },
+    {
+        "type": "function",
+        "name": "test_module_name_for_init_file",
+        "file": "tests/test_cross_file_analyzer.py",
+        "start_line": 41,
+        "end_line": 48,
+        "source_code": "def test_module_name_for_init_file(tmp_path):\n    file_path = tmp_path / \"src\" / \"repopilot\" / \"__init__.py\"\n    file_path.parent.mkdir(parents=True)\n    file_path.write_text(\"\", encoding=\"utf-8\")\n\n    result = get_module_name(file_path, tmp_path)\n\n    assert result == \"repopilot\""
+    },
+    {
+        "type": "function",
+        "name": "test_extract_from_import",
+        "file": "tests/test_cross_file_analyzer.py",
+        "start_line": 51,
+        "end_line": 63,
+        "source_code": "def test_extract_from_import():\n    source = \"from utils import calculate_total\"\n\n    result = extract_imports(source)\n\n    assert result == [\n        {\n            \"module\": \"utils\",\n            \"name\": \"calculate_total\",\n            \"alias\": None,\n            \"level\": 0\n        }\n    ]"
+    },
+    {
+        "type": "function",
+        "name": "test_extract_regular_import",
+        "file": "tests/test_cross_file_analyzer.py",
+        "start_line": 66,
+        "end_line": 78,
+        "source_code": "def test_extract_regular_import():\n    source = \"import utils\"\n\n    result = extract_imports(source)\n\n    assert result == [\n        {\n            \"module\": \"utils\",\n            \"name\": None,\n            \"alias\": None,\n            \"level\": 0\n        }\n    ]"
+    },
+    {
+        "type": "function",
+        "name": "test_extract_aliased_import",
+        "file": "tests/test_cross_file_analyzer.py",
+        "start_line": 81,
+        "end_line": 93,
+        "source_code": "def test_extract_aliased_import():\n    source = \"import pandas as pd\"\n\n    result = extract_imports(source)\n\n    assert result == [\n        {\n            \"module\": \"pandas\",\n            \"name\": None,\n            \"alias\": \"pd\",\n            \"level\": 0\n        }\n    ]"
+    },
+    {
+        "type": "function",
+        "name": "test_no_imports",
+        "file": "tests/test_cross_file_analyzer.py",
+        "start_line": 96,
+        "end_line": 99,
+        "source_code": "def test_no_imports():\n    result = extract_imports(\"def hello():\\n    pass\")\n\n    assert result == []"
+    },
+    {
+        "type": "function",
+        "name": "test_resolve_function_import",
+        "file": "tests/test_cross_file_analyzer.py",
+        "start_line": 102,
+        "end_line": 130,
+        "source_code": "def test_resolve_function_import():\n    imports = [\n        {\n            \"module\": \"utils\",\n            \"name\": \"calculate_total\",\n            \"alias\": None,\n            \"level\": 0\n        }\n    ]\n\n    function_index = {\n        \"utils\": {\n            \"file\": \"utils.py\",\n            \"functions\": [\"calculate_total\", \"calculate_tax\"]\n        }\n    }\n\n    result = resolve_imports(imports, function_index)\n\n    assert result == [\n        {\n            \"module\": \"utils\",\n            \"name\": \"calculate_total\",\n            \"alias\": None,\n            \"target_module\": \"utils\",\n            \"target_function\": \"calculate_total\",\n            \"resolved\": True\n        }\n    ]"
+    },
+    {
+        "type": "function",
+        "name": "test_resolve_missing_function",
+        "file": "tests/test_cross_file_analyzer.py",
+        "start_line": 133,
+        "end_line": 152,
+        "source_code": "def test_resolve_missing_function():\n    imports = [\n        {\n            \"module\": \"utils\",\n            \"name\": \"unknown_function\",\n            \"alias\": None,\n            \"level\": 0\n        }\n    ]\n\n    function_index = {\n        \"utils\": {\n            \"file\": \"utils.py\",\n            \"functions\": [\"calculate_total\"]\n        }\n    }\n\n    result = resolve_imports(imports, function_index)\n\n    assert result[0][\"resolved\"] is False"
+    },
+    {
+        "type": "function",
+        "name": "test_resolve_missing_module",
+        "file": "tests/test_cross_file_analyzer.py",
+        "start_line": 155,
+        "end_line": 167,
+        "source_code": "def test_resolve_missing_module():\n    imports = [\n        {\n            \"module\": \"database\",\n            \"name\": None,\n            \"alias\": None,\n            \"level\": 0\n        }\n    ]\n\n    result = resolve_imports(imports, {})\n\n    assert result[0][\"resolved\"] is False"
+    },
+    {
+        "type": "function",
+        "name": "test_detect_function_call",
+        "file": "tests/test_dependency_analyzer.py",
+        "start_line": 4,
+        "end_line": 17,
+        "source_code": "def test_detect_function_call():\n    code = \"\"\"\ndef calculate_total():\n    calculate_tax()\n\ndef calculate_tax():\n    return 100\n\"\"\"\n\n    results = extract_function_calls(code)\n\n    assert len(results) == 1\n    assert results[0][\"caller\"] == \"calculate_total\"\n    assert results[0][\"callee\"] == \"calculate_tax\""
+    },
+    {
+        "type": "function",
+        "name": "test_detect_multiple_calls",
+        "file": "tests/test_dependency_analyzer.py",
+        "start_line": 20,
+        "end_line": 29,
+        "source_code": "def test_detect_multiple_calls():\n    code = \"\"\"\ndef calculate_total():\n    calculate_tax()\n    calculate_discount()\n\"\"\"\n\n    results = extract_function_calls(code)\n\n    assert len(results) == 2"
+    },
+    {
+        "type": "function",
+        "name": "test_detect_method_call",
+        "file": "tests/test_dependency_analyzer.py",
+        "start_line": 32,
+        "end_line": 40,
+        "source_code": "def test_detect_method_call():\n    code = \"\"\"\ndef process():\n    calculator.calculate()\n\"\"\"\n\n    results = extract_function_calls(code)\n\n    assert results[0][\"callee\"] == \"calculate\""
+    },
+    {
+        "type": "function",
+        "name": "test_detect_nested_function_call",
+        "file": "tests/test_dependency_analyzer.py",
+        "start_line": 43,
+        "end_line": 54,
+        "source_code": "def test_detect_nested_function_call():\n    code = \"\"\"\ndef outer():\n    def inner():\n        calculate_tax()\n\n    inner()\n\"\"\"\n\n    results = extract_function_calls(code)\n\n    assert len(results) == 2"
+    },
+    {
+        "type": "function",
+        "name": "test_no_function_calls",
+        "file": "tests/test_dependency_analyzer.py",
+        "start_line": 57,
+        "end_line": 66,
+        "source_code": "def test_no_function_calls():\n    code = \"\"\"\ndef calculate_total():\n    result = 100\n    return result\n\"\"\"\n\n    results = extract_function_calls(code)\n\n    assert results == []"
+    },
+    {
+        "type": "function",
+        "name": "test_syntax_error",
+        "file": "tests/test_dependency_analyzer.py",
+        "start_line": 69,
+        "end_line": 76,
+        "source_code": "def test_syntax_error():\n    code = \"def calculate_total(:\"\n\n    try:\n        extract_function_calls(code)\n        assert False, \"Expected SyntaxError\"\n    except SyntaxError:\n        pass"
+    },
+    {
+        "type": "function",
+        "name": "test_build_dependency_graph",
+        "file": "tests/test_dependency_analyzer.py",
+        "start_line": 81,
+        "end_line": 95,
+        "source_code": "def test_build_dependency_graph():\n    dependencies = [\n        {\"caller\": \"main\", \"callee\": \"calculate_total\", \"line\": 2},\n        {\"caller\": \"calculate_total\", \"callee\": \"calculate_tax\", \"line\": 5},\n        {\"caller\": \"calculate_total\", \"callee\": \"calculate_discount\", \"line\": 6},\n    ]\n\n    graph = build_dependency_graph(dependencies)\n\n    assert graph == {\n        \"main\": [\"calculate_total\"],\n        \"calculate_total\": [\"calculate_tax\", \"calculate_discount\"],\n        \"calculate_tax\": [],\n        \"calculate_discount\": [],\n    }"
+    },
+    {
+        "type": "function",
+        "name": "test_empty_dependency_graph",
+        "file": "tests/test_dependency_analyzer.py",
+        "start_line": 98,
+        "end_line": 99,
+        "source_code": "def test_empty_dependency_graph():\n    assert build_dependency_graph([]) == {}"
+    },
+    {
+        "type": "class",
+        "name": "FakeEmbeddingModel",
+        "file": "tests/test_embedding.py",
+        "start_line": 7,
+        "end_line": 21,
+        "source_code": "class FakeEmbeddingModel:\n\n    def encode(\n        self,\n        texts,\n        convert_to_numpy,\n        normalize_embeddings\n    ):\n        return np.array(\n            [\n                [0.6, 0.8],\n                [0.8, 0.6]\n            ],\n            dtype=np.float32\n        )"
+    },
+    {
+        "type": "function",
+        "name": "test_generate_embeddings",
+        "file": "tests/test_embedding.py",
+        "start_line": 24,
+        "end_line": 44,
+        "source_code": "def test_generate_embeddings():\n\n    chunks = [\n        {\n            \"name\": \"add\",\n            \"source_code\": \"def add(a, b): return a + b\"\n        },\n        {\n            \"name\": \"subtract\",\n            \"source_code\": \"def subtract(a, b): return a - b\"\n        }\n    ]\n\n    model = FakeEmbeddingModel()\n\n    result = generate_embeddings(chunks, model)\n\n    assert len(result) == 2\n    assert result[0][\"chunk\"][\"name\"] == \"add\"\n    assert result[1][\"chunk\"][\"name\"] == \"subtract\"\n    assert result[0][\"embedding\"].shape == (2,)"
+    },
+    {
+        "type": "function",
+        "name": "test_generate_embeddings_empty_chunks",
+        "file": "tests/test_embedding.py",
+        "start_line": 47,
+        "end_line": 51,
+        "source_code": "def test_generate_embeddings_empty_chunks():\n\n    result = generate_embeddings([], FakeEmbeddingModel())\n\n    assert result == []"
+    },
+    {
+        "type": "function",
+        "name": "test_get_cache_filename",
+        "file": "tests/test_embedding_cache.py",
+        "start_line": 11,
+        "end_line": 14,
+        "source_code": "def test_get_cache_filename():\n    filename = get_cache_filename(\"src/main.py\")\n\n    assert filename.endswith(\".npz\")"
+    },
+    {
+        "type": "function",
+        "name": "test_save_and_load_cached_embeddings",
+        "file": "tests/test_embedding_cache.py",
+        "start_line": 17,
+        "end_line": 46,
+        "source_code": "def test_save_and_load_cached_embeddings(tmp_path):\n    embedded_chunks = [\n        {\n            \"chunk\": {\n                \"name\": \"calculate\",\n                \"file\": \"src/main.py\",\n                \"source_code\": \"def calculate(): return 10\"\n            },\n            \"embedding\": np.array([0.6, 0.8], dtype=np.float32)\n        }\n    ]\n\n    save_cached_embeddings(\n        \"src/main.py\",\n        embedded_chunks,\n        tmp_path\n    )\n\n    loaded = load_cached_embeddings(\n        \"src/main.py\",\n        tmp_path\n    )\n\n    assert len(loaded) == 1\n    assert loaded[0][\"chunk\"][\"name\"] == \"calculate\"\n\n    np.testing.assert_array_equal(\n        loaded[0][\"embedding\"],\n        embedded_chunks[0][\"embedding\"]\n    )"
+    },
+    {
+        "type": "function",
+        "name": "test_load_missing_cache",
+        "file": "tests/test_embedding_cache.py",
+        "start_line": 49,
+        "end_line": 55,
+        "source_code": "def test_load_missing_cache(tmp_path):\n    result = load_cached_embeddings(\n        \"missing.py\",\n        tmp_path\n    )\n\n    assert result == []"
+    },
+    {
+        "type": "function",
+        "name": "test_different_files_have_different_cache_names",
+        "file": "tests/test_embedding_cache.py",
+        "start_line": 58,
+        "end_line": 62,
+        "source_code": "def test_different_files_have_different_cache_names():\n    first = get_cache_filename(\"src/main.py\")\n    second = get_cache_filename(\"src/utils.py\")\n\n    assert first != second"
+    },
+    {
+        "type": "function",
+        "name": "test_saving_empty_embeddings_removes_old_cache",
+        "file": "tests/test_embedding_cache.py",
+        "start_line": 64,
+        "end_line": 90,
+        "source_code": "def test_saving_empty_embeddings_removes_old_cache(tmp_path):\n    embedded_chunks = [\n        {\n            \"chunk\": {\n                \"name\": \"calculate\",\n                \"file\": \"src/main.py\",\n                \"source_code\": \"def calculate(): return 10\"\n            },\n            \"embedding\": np.array([0.6, 0.8], dtype=np.float32)\n        }\n    ]\n\n    save_cached_embeddings(\n        \"src/main.py\",\n        embedded_chunks,\n        tmp_path\n    )\n\n    save_cached_embeddings(\n        \"src/main.py\",\n        [],\n        tmp_path\n    )\n\n    result = load_cached_embeddings(\"src/main.py\", tmp_path)\n\n    assert result == []"
+    },
+    {
+        "type": "class",
+        "name": "FakeEmbeddingModel",
+        "file": "tests/test_engine.py",
+        "start_line": 8,
+        "end_line": 20,
+        "source_code": "class FakeEmbeddingModel:\n    \"\"\"Fake model for testing without loading the real ML model.\"\"\"\n\n    def encode(\n        self,\n        texts,\n        convert_to_numpy=True,\n        normalize_embeddings=True\n    ):\n        return np.array(\n            [[0.6, 0.8] for _ in texts],\n            dtype=np.float32\n        )"
+    },
+    {
+        "type": "function",
+        "name": "test_engine_initialization",
+        "file": "tests/test_engine.py",
+        "start_line": 23,
+        "end_line": 31,
+        "source_code": "def test_engine_initialization():\n\n    engine = RepoPilotEngine(\n        embedding_model=FakeEmbeddingModel()\n    )\n\n    assert engine.embedding_model is not None\n    assert engine.index is None\n    assert engine.metadata == []"
+    },
+    {
+        "type": "function",
+        "name": "test_index_repository",
+        "file": "tests/test_engine.py",
+        "start_line": 34,
+        "end_line": 50,
+        "source_code": "def test_index_repository(tmp_path):\n\n    (tmp_path / \"sample.py\").write_text(\n        \"def add(a, b):\\n\"\n        \"    return a + b\\n\",\n        encoding=\"utf-8\"\n    )\n\n    engine = RepoPilotEngine(\n        embedding_model=FakeEmbeddingModel()\n    )\n\n    count = engine.index_repository(tmp_path)\n\n    assert count == 1\n    assert engine.index is not None\n    assert len(engine.metadata) == 1"
+    },
+    {
+        "type": "function",
+        "name": "test_ask_before_indexing",
+        "file": "tests/test_engine.py",
+        "start_line": 53,
+        "end_line": 60,
+        "source_code": "def test_ask_before_indexing():\n\n    engine = RepoPilotEngine(\n        embedding_model=FakeEmbeddingModel()\n    )\n\n    with pytest.raises(RuntimeError):\n        engine.ask(\"Explain the add function\")"
+    },
+    {
+        "type": "function",
+        "name": "test_index_empty_repository",
+        "file": "tests/test_engine.py",
+        "start_line": 63,
+        "end_line": 70,
+        "source_code": "def test_index_empty_repository(tmp_path):\n\n    engine = RepoPilotEngine(\n        embedding_model=FakeEmbeddingModel()\n    )\n\n    with pytest.raises(ValueError):\n        engine.index_repository(tmp_path)"
+    },
+    {
+        "type": "function",
+        "name": "test_save_and_load_index",
+        "file": "tests/test_engine.py",
+        "start_line": 73,
+        "end_line": 105,
+        "source_code": "def test_save_and_load_index(tmp_path):\n\n    source_file = tmp_path / \"sample.py\"\n\n    source_file.write_text(\n        \"def add(a, b):\\n\"\n        \"    return a + b\\n\",\n        encoding=\"utf-8\"\n    )\n\n    engine = RepoPilotEngine(\n        embedding_model=FakeEmbeddingModel()\n    )\n\n    engine.index_repository(tmp_path)\n\n    storage_path = tmp_path / \"saved_index\"\n\n    engine.save_index(storage_path)\n\n    assert (storage_path / \"vectors.npy\").exists()\n    assert (storage_path / \"metadata.json\").exists()\n\n    # Create a fresh engine to test loading.\n    new_engine = RepoPilotEngine(\n        embedding_model=FakeEmbeddingModel()\n    )\n\n    new_engine.load_index(storage_path)\n\n    assert new_engine.index.ntotal == 1\n    assert len(new_engine.metadata) == 1\n    assert new_engine.metadata[0][\"name\"] == \"add\""
+    },
+    {
+        "type": "function",
+        "name": "test_save_before_indexing",
+        "file": "tests/test_engine.py",
+        "start_line": 108,
+        "end_line": 115,
+        "source_code": "def test_save_before_indexing():\n\n    engine = RepoPilotEngine(\n        embedding_model=FakeEmbeddingModel()\n    )\n\n    with pytest.raises(RuntimeError):\n        engine.save_index(\"saved_index\")"
+    },
+    {
+        "type": "class",
+        "name": "CountingEmbeddingModel",
+        "file": "tests/test_engine.py",
+        "start_line": 118,
+        "end_line": 135,
+        "source_code": "class CountingEmbeddingModel:\n    \"\"\"Fake model that tracks the number of embedded texts.\"\"\"\n\n    def __init__(self):\n        self.encoded_text_count = 0\n\n    def encode(\n        self,\n        texts,\n        convert_to_numpy=True,\n        normalize_embeddings=True\n    ):\n        self.encoded_text_count += len(texts)\n\n        return np.array(\n            [[0.6, 0.8] for _ in texts],\n            dtype=np.float32\n        )"
+    },
+    {
+        "type": "function",
+        "name": "test_incremental_indexing_reuses_cached_embeddings",
+        "file": "tests/test_engine.py",
+        "start_line": 138,
+        "end_line": 164,
+        "source_code": "def test_incremental_indexing_reuses_cached_embeddings(tmp_path):\n    repository = tmp_path / \"repository\"\n    storage = tmp_path / \"storage\"\n\n    repository.mkdir()\n\n    (repository / \"first.py\").write_text(\n        \"def first():\\n    return 1\\n\",\n        encoding=\"utf-8\"\n    )\n\n    (repository / \"second.py\").write_text(\n        \"def second():\\n    return 2\\n\",\n        encoding=\"utf-8\"\n    )\n\n    model = CountingEmbeddingModel()\n    engine = RepoPilotEngine(embedding_model=model)\n\n    engine.index_repository(repository, storage)\n\n    assert model.call_count == 1\n\n    engine.index_repository(repository, storage)\n\n    # Second run should reuse both files' embeddings.\n    assert model.call_count == 1"
+    },
+    {
+        "type": "function",
+        "name": "test_incremental_indexing_updates_modified_file",
+        "file": "tests/test_engine.py",
+        "start_line": 167,
+        "end_line": 201,
+        "source_code": "def test_incremental_indexing_updates_modified_file(tmp_path):\n    repository = tmp_path / \"repository\"\n    storage = tmp_path / \"storage\"\n\n    repository.mkdir()\n\n    first_file = repository / \"first.py\"\n    second_file = repository / \"second.py\"\n\n    first_file.write_text(\n        \"def first():\\n    return 1\\n\",\n        encoding=\"utf-8\"\n    )\n\n    second_file.write_text(\n        \"def second():\\n    return 2\\n\",\n        encoding=\"utf-8\"\n    )\n\n    model = CountingEmbeddingModel()\n    engine = RepoPilotEngine(embedding_model=model)\n\n    engine.index_repository(repository, storage)\n\n    first_file.write_text(\n        \"def first():\\n    return 100\\n\",\n        encoding=\"utf-8\"\n    )\n\n    engine.index_repository(repository, storage)\n\n    # Only the modified file should be re-embedded.\n    assert model.call_count == 2\n\n    assert len(engine.metadata) == 2"
+    },
+    {
+        "type": "function",
+        "name": "test_incremental_indexing_removes_deleted_file",
+        "file": "tests/test_engine.py",
+        "start_line": 204,
+        "end_line": 236,
+        "source_code": "def test_incremental_indexing_removes_deleted_file(tmp_path):\n    repository = tmp_path / \"repository\"\n    storage = tmp_path / \"storage\"\n\n    repository.mkdir()\n\n    first_file = repository / \"first.py\"\n    second_file = repository / \"second.py\"\n\n    first_file.write_text(\n        \"def first():\\n    return 1\\n\",\n        encoding=\"utf-8\"\n    )\n\n    second_file.write_text(\n        \"def second():\\n    return 2\\n\",\n        encoding=\"utf-8\"\n    )\n\n    model = CountingEmbeddingModel()\n    engine = RepoPilotEngine(embedding_model=model)\n\n    engine.index_repository(repository, storage)\n\n    second_file.unlink()\n\n    engine.index_repository(repository, storage)\n\n    assert len(engine.metadata) == 1\n    assert engine.metadata[0][\"name\"] == \"first\"\n\n    # Deleted file should not require embedding generation.\n    assert model.call_count == 1"
+    },
+    {
+        "type": "function",
+        "name": "test_calculate_file_hash",
+        "file": "tests/test_file_tracker.py",
+        "start_line": 5,
+        "end_line": 12,
+        "source_code": "def test_calculate_file_hash(tmp_path):\n    file_path = tmp_path / \"sample.py\"\n    file_path.write_text(\"print('Hello')\", encoding=\"utf-8\")\n\n    result = calculate_file_hash(file_path)\n\n    assert isinstance(result, str)\n    assert len(result) == 64"
+    },
+    {
+        "type": "function",
+        "name": "test_same_content_produces_same_hash",
+        "file": "tests/test_file_tracker.py",
+        "start_line": 15,
+        "end_line": 22,
+        "source_code": "def test_same_content_produces_same_hash(tmp_path):\n    file1 = tmp_path / \"one.py\"\n    file2 = tmp_path / \"two.py\"\n\n    file1.write_text(\"x = 10\", encoding=\"utf-8\")\n    file2.write_text(\"x = 10\", encoding=\"utf-8\")\n\n    assert calculate_file_hash(file1) == calculate_file_hash(file2)"
+    },
+    {
+        "type": "function",
+        "name": "test_changed_content_produces_different_hash",
+        "file": "tests/test_file_tracker.py",
+        "start_line": 25,
+        "end_line": 34,
+        "source_code": "def test_changed_content_produces_different_hash(tmp_path):\n    file_path = tmp_path / \"sample.py\"\n\n    file_path.write_text(\"x = 10\", encoding=\"utf-8\")\n    first_hash = calculate_file_hash(file_path)\n\n    file_path.write_text(\"x = 20\", encoding=\"utf-8\")\n    second_hash = calculate_file_hash(file_path)\n\n    assert first_hash != second_hash"
+    },
+    {
+        "type": "function",
+        "name": "test_bfs_traversal_order",
+        "file": "tests/test_graph_traversal.py",
+        "start_line": 5,
+        "end_line": 22,
+        "source_code": "def test_bfs_traversal_order():\n    graph = {\n        \"main\": [\"process_order\"],\n        \"process_order\": [\"calculate_price\", \"validate_stock\"],\n        \"calculate_price\": [\"apply_discount\"],\n        \"validate_stock\": [],\n        \"apply_discount\": []\n    }\n\n    result = bfs(graph, \"main\")\n\n    assert result == [\n        \"main\",\n        \"process_order\",\n        \"calculate_price\",\n        \"validate_stock\",\n        \"apply_discount\"\n    ]"
+    },
+    {
+        "type": "function",
+        "name": "test_bfs_empty_graph",
+        "file": "tests/test_graph_traversal.py",
+        "start_line": 25,
+        "end_line": 26,
+        "source_code": "def test_bfs_empty_graph():\n    assert bfs({}, \"main\") == []"
+    },
+    {
+        "type": "function",
+        "name": "test_bfs_missing_start",
+        "file": "tests/test_graph_traversal.py",
+        "start_line": 29,
+        "end_line": 32,
+        "source_code": "def test_bfs_missing_start():\n    graph = {\"main\": [\"calculate_price\"]}\n\n    assert bfs(graph, \"unknown\") == []"
+    },
+    {
+        "type": "function",
+        "name": "test_bfs_with_cycle",
+        "file": "tests/test_graph_traversal.py",
+        "start_line": 35,
+        "end_line": 41,
+        "source_code": "def test_bfs_with_cycle():\n    graph = {\n        \"main\": [\"process_order\"],\n        \"process_order\": [\"main\"]\n    }\n\n    assert bfs(graph, \"main\") == [\"main\", \"process_order\"]"
+    },
+    {
+        "type": "function",
+        "name": "test_bfs_single_node",
+        "file": "tests/test_graph_traversal.py",
+        "start_line": 44,
+        "end_line": 47,
+        "source_code": "def test_bfs_single_node():\n    graph = {\"main\": []}\n\n    assert bfs(graph, \"main\") == [\"main\"]"
+    },
+    {
+        "type": "function",
+        "name": "test_dfs_traversal_order",
+        "file": "tests/test_graph_traversal.py",
+        "start_line": 50,
+        "end_line": 67,
+        "source_code": "def test_dfs_traversal_order():\n    graph = {\n        \"main\": [\"process_order\"],\n        \"process_order\": [\"calculate_price\", \"validate_stock\"],\n        \"calculate_price\": [\"apply_discount\"],\n        \"validate_stock\": [],\n        \"apply_discount\": []\n    }\n\n    result = dfs(graph, \"main\")\n\n    assert result == [\n        \"main\",\n        \"process_order\",\n        \"calculate_price\",\n        \"apply_discount\",\n        \"validate_stock\"\n    ]"
+    },
+    {
+        "type": "function",
+        "name": "test_dfs_empty_graph",
+        "file": "tests/test_graph_traversal.py",
+        "start_line": 70,
+        "end_line": 71,
+        "source_code": "def test_dfs_empty_graph():\n    assert dfs({}, \"main\") == []"
+    },
+    {
+        "type": "function",
+        "name": "test_dfs_missing_start",
+        "file": "tests/test_graph_traversal.py",
+        "start_line": 74,
+        "end_line": 77,
+        "source_code": "def test_dfs_missing_start():\n    graph = {\"main\": [\"calculate_price\"]}\n\n    assert dfs(graph, \"unknown\") == []"
+    },
+    {
+        "type": "function",
+        "name": "test_dfs_with_cycle",
+        "file": "tests/test_graph_traversal.py",
+        "start_line": 80,
+        "end_line": 86,
+        "source_code": "def test_dfs_with_cycle():\n    graph = {\n        \"main\": [\"process_order\"],\n        \"process_order\": [\"main\"]\n    }\n\n    assert dfs(graph, \"main\") == [\"main\", \"process_order\"]"
+    },
+    {
+        "type": "function",
+        "name": "test_dfs_single_node",
+        "file": "tests/test_graph_traversal.py",
+        "start_line": 89,
+        "end_line": 92,
+        "source_code": "def test_dfs_single_node():\n    graph = {\"main\": []}\n\n    assert dfs(graph, \"main\") == [\"main\"]"
+    },
+    {
+        "type": "function",
+        "name": "test_save_and_load_file_hashes",
+        "file": "tests/test_hash_store.py",
+        "start_line": 8,
+        "end_line": 18,
+        "source_code": "def test_save_and_load_file_hashes(tmp_path):\n    hashes = {\n        \"main.py\": \"abc123\",\n        \"utils.py\": \"xyz456\"\n    }\n\n    save_file_hashes(hashes, tmp_path)\n\n    loaded_hashes = load_file_hashes(tmp_path)\n\n    assert loaded_hashes == hashes"
+    },
+    {
+        "type": "function",
+        "name": "test_load_hashes_when_file_does_not_exist",
+        "file": "tests/test_hash_store.py",
+        "start_line": 21,
+        "end_line": 24,
+        "source_code": "def test_load_hashes_when_file_does_not_exist(tmp_path):\n    result = load_file_hashes(tmp_path)\n\n    assert result == {}"
+    },
+    {
+        "type": "function",
+        "name": "test_save_creates_storage_directory",
+        "file": "tests/test_hash_store.py",
+        "start_line": 27,
+        "end_line": 32,
+        "source_code": "def test_save_creates_storage_directory(tmp_path):\n    storage_path = tmp_path / \".repopilot\"\n\n    save_file_hashes({\"main.py\": \"abc123\"}, storage_path)\n\n    assert (storage_path / \"file_hashes.json\").exists()"
+    },
+    {
+        "type": "function",
+        "name": "test_find_affected_nodes",
+        "file": "tests/test_impact_analyzer.py",
+        "start_line": 5,
+        "end_line": 19,
+        "source_code": "def test_find_affected_nodes():\n\n    graph = {\n        \"main\": [\"order\"],\n        \"order\": [\"payment\", \"inventory\"],\n        \"payment\": [\"database\"],\n        \"inventory\": [],\n        \"database\": []\n    }\n\n    result = find_affected_nodes(graph, \"database\")\n\n    expected = [\"payment\", \"order\", \"main\"]\n\n    assert result == expected"
+    },
+    {
+        "type": "class",
+        "name": "FakeResponse",
+        "file": "tests/test_llm_client.py",
+        "start_line": 7,
+        "end_line": 8,
+        "source_code": "class FakeResponse:\n    text = \"Authentication is handled in auth.py.\""
+    },
+    {
+        "type": "class",
+        "name": "FakeModels",
+        "file": "tests/test_llm_client.py",
+        "start_line": 11,
+        "end_line": 17,
+        "source_code": "class FakeModels:\n\n    def generate_content(self, model, contents):\n        assert model == \"gemini-3.8-flash\"\n        assert \"authentication\" in contents.lower()\n\n        return FakeResponse()"
+    },
+    {
+        "type": "class",
+        "name": "FakeClient",
+        "file": "tests/test_llm_client.py",
+        "start_line": 20,
+        "end_line": 21,
+        "source_code": "class FakeClient:\n    models = FakeModels()"
+    },
+    {
+        "type": "function",
+        "name": "test_generate_answer",
+        "file": "tests/test_llm_client.py",
+        "start_line": 24,
+        "end_line": 30,
+        "source_code": "def test_generate_answer():\n    answer = generate_answer(\n        \"Where is authentication handled?\",\n        client=FakeClient()\n    )\n\n    assert answer == \"Authentication is handled in auth.py.\""
+    },
+    {
+        "type": "function",
+        "name": "test_empty_prompt",
+        "file": "tests/test_llm_client.py",
+        "start_line": 33,
+        "end_line": 35,
+        "source_code": "def test_empty_prompt():\n    with pytest.raises(ValueError):\n        generate_answer(\"\", client=FakeClient())"
+    },
+    {
+        "type": "function",
+        "name": "test_api_error",
+        "file": "tests/test_llm_client.py",
+        "start_line": 38,
+        "end_line": 52,
+        "source_code": "def test_api_error():\n\n    class FailingModels:\n\n        def generate_content(self, model, contents):\n            raise RuntimeError(\"Connection failed\")\n\n    class FailingClient:\n        models = FailingModels()\n\n    with pytest.raises(RuntimeError):\n        generate_answer(\n            \"Explain authentication\",\n            client=FailingClient()\n        )"
+    },
+    {
+        "type": "class",
+        "name": "FailingModels",
+        "file": "tests/test_llm_client.py",
+        "start_line": 40,
+        "end_line": 43,
+        "source_code": "class FailingModels:\n\n        def generate_content(self, model, contents):\n            raise RuntimeError(\"Connection failed\")"
+    },
+    {
+        "type": "class",
+        "name": "FailingClient",
+        "file": "tests/test_llm_client.py",
+        "start_line": 45,
+        "end_line": 46,
+        "source_code": "class FailingClient:\n        models = FailingModels()"
+    },
+    {
+        "type": "function",
+        "name": "test_api_error_status_codes",
+        "file": "tests/test_llm_client.py",
+        "start_line": 65,
+        "end_line": 83,
+        "source_code": "def test_api_error_status_codes(status_code, expected_message):\n\n    class FailingModels:\n\n        def generate_content(self, model, contents):\n            error = Exception(\"Simulated API failure\")\n            error.code = status_code\n            raise error\n\n    class FailingClient:\n        models = FailingModels()\n\n    with pytest.raises(RuntimeError) as error:\n        generate_answer(\n            \"Explain authentication\",\n            client=FailingClient()\n        )\n\n    assert expected_message in str(error.value)"
+    },
+    {
+        "type": "class",
+        "name": "FailingModels",
+        "file": "tests/test_llm_client.py",
+        "start_line": 67,
+        "end_line": 72,
+        "source_code": "class FailingModels:\n\n        def generate_content(self, model, contents):\n            error = Exception(\"Simulated API failure\")\n            error.code = status_code\n            raise error"
+    },
+    {
+        "type": "class",
+        "name": "FailingClient",
+        "file": "tests/test_llm_client.py",
+        "start_line": 74,
+        "end_line": 75,
+        "source_code": "class FailingClient:\n        models = FailingModels()"
+    },
+    {
+        "type": "class",
+        "name": "FakeEmbeddingModel",
+        "file": "tests/test_pipeline.py",
+        "start_line": 8,
+        "end_line": 16,
+        "source_code": "class FakeEmbeddingModel:\n\n    def encode(\n        self,\n        texts,\n        convert_to_numpy=True,\n        normalize_embeddings=True\n    ):\n        return np.array([[1.0, 0.0, 0.0]], dtype=np.float32)"
+    },
+    {
+        "type": "class",
+        "name": "FakeResponse",
+        "file": "tests/test_pipeline.py",
+        "start_line": 19,
+        "end_line": 20,
+        "source_code": "class FakeResponse:\n    text = \"Authentication is handled by authenticate_user in auth.py.\""
+    },
+    {
+        "type": "class",
+        "name": "FakeModels",
+        "file": "tests/test_pipeline.py",
+        "start_line": 23,
+        "end_line": 27,
+        "source_code": "class FakeModels:\n\n    def generate_content(self, model, contents):\n        assert \"authenticate_user\" in contents\n        return FakeResponse()"
+    },
+    {
+        "type": "class",
+        "name": "FakeClient",
+        "file": "tests/test_pipeline.py",
+        "start_line": 30,
+        "end_line": 31,
+        "source_code": "class FakeClient:\n    models = FakeModels()"
+    },
+    {
+        "type": "function",
+        "name": "test_ask_repository",
+        "file": "tests/test_pipeline.py",
+        "start_line": 34,
+        "end_line": 66,
+        "source_code": "def test_ask_repository():\n\n    embedded_chunks = [\n        {\n            \"chunk\": {\n                \"name\": \"authenticate_user\",\n                \"file\": \"auth.py\",\n                \"source_code\": \"def authenticate_user(): return True\"\n            },\n            \"embedding\": [0.9, 0.1, 0.0]\n        },\n        {\n            \"chunk\": {\n                \"name\": \"send_email\",\n                \"file\": \"email.py\",\n                \"source_code\": \"def send_email(): pass\"\n            },\n            \"embedding\": [0.0, 0.0, 1.0]\n        }\n    ]\n\n    index, metadata = create_vector_index(embedded_chunks)\n\n    answer = ask_repository(\n        query=\"Where is authentication handled?\",\n        embedding_model=FakeEmbeddingModel(),\n        index=index,\n        metadata=metadata,\n        client=FakeClient()\n    )\n\n    assert \"authenticate_user\" in answer\n    assert \"auth.py\" in answer"
+    },
+    {
+        "type": "function",
+        "name": "test_project_name",
+        "file": "tests/test_project.py",
+        "start_line": 1,
+        "end_line": 4,
+        "source_code": "def test_project_name():\n    project_name = \"RepoPilot\"\n\n    assert project_name == \"RepoPilot\""
+    },
+    {
+        "type": "function",
+        "name": "test_build_rag_prompt",
+        "file": "tests/test_rag.py",
+        "start_line": 7,
+        "end_line": 27,
+        "source_code": "def test_build_rag_prompt():\n\n    results = [\n        {\n            \"chunk\": {\n                \"name\": \"authenticate_user\",\n                \"file\": \"auth.py\",\n                \"source_code\": \"def authenticate_user(): return True\"\n            },\n            \"score\": 0.95\n        }\n    ]\n\n    prompt = build_rag_prompt(\n        \"Where is authentication handled?\",\n        results\n    )\n\n    assert \"authenticate_user\" in prompt\n    assert \"auth.py\" in prompt\n    assert \"authentication handled\" in prompt"
+    },
+    {
+        "type": "function",
+        "name": "test_empty_query",
+        "file": "tests/test_rag.py",
+        "start_line": 30,
+        "end_line": 33,
+        "source_code": "def test_empty_query():\n\n    with pytest.raises(ValueError):\n        build_rag_prompt(\"\", [])"
+    },
+    {
+        "type": "function",
+        "name": "test_no_search_results",
+        "file": "tests/test_rag.py",
+        "start_line": 36,
+        "end_line": 43,
+        "source_code": "def test_no_search_results():\n\n    prompt = build_rag_prompt(\n        \"Explain authentication\",\n        []\n    )\n\n    assert \"No relevant repository code was found\" in prompt"
+    },
+    {
+        "type": "function",
+        "name": "test_analyze_repository_collects_metadata_from_nested_files",
+        "file": "tests/test_repository_analyzer.py",
+        "start_line": 6,
+        "end_line": 49,
+        "source_code": "def test_analyze_repository_collects_metadata_from_nested_files(tmp_path):\n    main_file = tmp_path / \"main.py\"\n    main_file.write_text(\n        \"import os\\n\\ndef greet():\\n    return 'hello'\\n\",\n        encoding=\"utf-8\",\n    )\n\n    pkg_dir = tmp_path / \"pkg\"\n    pkg_dir.mkdir()\n    helpers_file = pkg_dir / \"helpers.py\"\n    helpers_file.write_text(\n        \"from math import sqrt\\n\\nclass Calculator:\\n    def add(self, a, b):\\n\"\n        \"        return a + b\\n\",\n        encoding=\"utf-8\",\n    )\n\n    results = analyze_repository(tmp_path)\n\n    expected = [\n        {\"file\": \"main.py\", \"type\": \"import\", \"name\": \"os\", \"line\": 1},\n        {\"file\": \"main.py\", \"type\": \"function\", \"name\": \"greet\", \"line\": 3},\n        {\n            \"file\": str(Path(\"pkg/helpers.py\")),\n            \"type\": \"import\",\n            \"name\": \"math\",\n            \"line\": 1,\n        },\n        {\n            \"file\": str(Path(\"pkg/helpers.py\")),\n            \"type\": \"class\",\n            \"name\": \"Calculator\",\n            \"line\": 3,\n        },\n        {\n            \"file\": str(Path(\"pkg/helpers.py\")),\n            \"type\": \"function\",\n            \"name\": \"add\",\n            \"line\": 4,\n        },\n    ]\n\n    for record in expected:\n        assert record in results\n    assert len(results) == len(expected)"
+    },
+    {
+        "type": "function",
+        "name": "test_analyze_repository_skips_ignored_directories",
+        "file": "tests/test_repository_analyzer.py",
+        "start_line": 52,
+        "end_line": 67,
+        "source_code": "def test_analyze_repository_skips_ignored_directories(tmp_path):\n    (tmp_path / \"app.py\").write_text(\"def run():\\n    pass\\n\", encoding=\"utf-8\")\n\n    for ignored_name in (\".venv\", \".git\", \"__pycache__\"):\n        ignored_dir = tmp_path / ignored_name\n        ignored_dir.mkdir()\n        (ignored_dir / \"ignored.py\").write_text(\n            \"def should_not_appear():\\n    pass\\n\",\n            encoding=\"utf-8\",\n        )\n\n    results = analyze_repository(tmp_path)\n\n    assert results == [\n        {\"file\": \"app.py\", \"type\": \"function\", \"name\": \"run\", \"line\": 1},\n    ]"
+    },
+    {
+        "type": "function",
+        "name": "test_analyze_repository_handles_syntax_errors_gracefully",
+        "file": "tests/test_repository_analyzer.py",
+        "start_line": 70,
+        "end_line": 78,
+        "source_code": "def test_analyze_repository_handles_syntax_errors_gracefully(tmp_path):\n    (tmp_path / \"broken.py\").write_text(\"def broken(:\\n    pass\\n\", encoding=\"utf-8\")\n    (tmp_path / \"valid.py\").write_text(\"def ok():\\n    return 1\\n\", encoding=\"utf-8\")\n\n    results = analyze_repository(tmp_path)\n\n    assert results == [\n        {\"file\": \"valid.py\", \"type\": \"function\", \"name\": \"ok\", \"line\": 1},\n    ]"
+    },
+    {
+        "type": "function",
+        "name": "test_analyze_repository_handles_value_error_gracefully",
+        "file": "tests/test_repository_analyzer.py",
+        "start_line": 81,
+        "end_line": 92,
+        "source_code": "def test_analyze_repository_handles_value_error_gracefully(tmp_path):\n    (tmp_path / \"null_bytes.py\").write_text(\n        \"def bad():\\n    pass\\n\\x00\",\n        encoding=\"utf-8\",\n    )\n    (tmp_path / \"valid.py\").write_text(\"class Good:\\n    pass\\n\", encoding=\"utf-8\")\n\n    results = analyze_repository(tmp_path)\n\n    assert results == [\n        {\"file\": \"valid.py\", \"type\": \"class\", \"name\": \"Good\", \"line\": 1},\n    ]"
+    },
+    {
+        "type": "function",
+        "name": "test_analyze_repository_skips_unreadable_files",
+        "file": "tests/test_repository_analyzer.py",
+        "start_line": 95,
+        "end_line": 103,
+        "source_code": "def test_analyze_repository_skips_unreadable_files(tmp_path):\n    (tmp_path / \"invalid_utf8.py\").write_bytes(b\"\\xff\\xfe\\x00invalid\")\n    (tmp_path / \"valid.py\").write_text(\"import sys\\n\", encoding=\"utf-8\")\n\n    results = analyze_repository(tmp_path)\n\n    assert results == [\n        {\"file\": \"valid.py\", \"type\": \"import\", \"name\": \"sys\", \"line\": 1},\n    ]"
+    },
+    {
+        "type": "function",
+        "name": "test_analyze_repository_empty_directory",
+        "file": "tests/test_repository_analyzer.py",
+        "start_line": 106,
+        "end_line": 107,
+        "source_code": "def test_analyze_repository_empty_directory(tmp_path):\n    assert analyze_repository(tmp_path) == []"
+    },
+    {
+        "type": "function",
+        "name": "test_analyze_repository_accepts_string_root_path",
+        "file": "tests/test_repository_analyzer.py",
+        "start_line": 110,
+        "end_line": 117,
+        "source_code": "def test_analyze_repository_accepts_string_root_path(tmp_path):\n    (tmp_path / \"sample.py\").write_text(\"def hello():\\n    pass\\n\", encoding=\"utf-8\")\n\n    results = analyze_repository(str(tmp_path))\n\n    assert results == [\n        {\"file\": \"sample.py\", \"type\": \"function\", \"name\": \"hello\", \"line\": 1},\n    ]"
+    },
+    {
+        "type": "function",
+        "name": "test_build_reverse_dependency_graph",
+        "file": "tests/test_reverse_dependency.py",
+        "start_line": 5,
+        "end_line": 25,
+        "source_code": "def test_build_reverse_dependency_graph():\n\n    graph = {\n        \"main\": [\"order\"],\n        \"order\": [\"payment\", \"inventory\"],\n        \"payment\": [\"database\"],\n        \"inventory\": [],\n        \"database\": []\n    }\n\n    result = build_reverse_dependency_graph(graph)\n\n    expected = {\n        \"main\": [],\n        \"order\": [\"main\"],\n        \"payment\": [\"order\"],\n        \"inventory\": [\"order\"],\n        \"database\": [\"payment\"]\n    }\n\n    assert result == expected"
+    },
+    {
+        "type": "function",
+        "name": "test_build_reverse_graph",
+        "file": "tests/test_reverse_dependency.py",
+        "start_line": 30,
+        "end_line": 47,
+        "source_code": "def test_build_reverse_graph():\n    graph = {\n        \"main\": [\"process_order\"],\n        \"process_order\": [\"calculate_price\"],\n        \"calculate_price\": [\"apply_discount\"],\n        \"apply_discount\": []\n    }\n\n    result = build_reverse_graph(graph)\n\n    expected = {\n        \"main\": [],\n        \"process_order\": [\"main\"],\n        \"calculate_price\": [\"process_order\"],\n        \"apply_discount\": [\"calculate_price\"]\n    }\n\n    assert result == expected"
+    },
+    {
+        "type": "function",
+        "name": "test_reverse_graph_with_multiple_callers",
+        "file": "tests/test_reverse_dependency.py",
+        "start_line": 50,
+        "end_line": 59,
+        "source_code": "def test_reverse_graph_with_multiple_callers():\n    graph = {\n        \"main\": [\"calculate_price\"],\n        \"checkout\": [\"calculate_price\"],\n        \"calculate_price\": []\n    }\n\n    result = build_reverse_graph(graph)\n\n    assert result[\"calculate_price\"] == [\"main\", \"checkout\"]"
+    },
+    {
+        "type": "function",
+        "name": "test_reverse_graph_empty",
+        "file": "tests/test_reverse_dependency.py",
+        "start_line": 62,
+        "end_line": 63,
+        "source_code": "def test_reverse_graph_empty():\n    assert build_reverse_graph({}) == {}"
+    },
+    {
+        "type": "function",
+        "name": "test_reverse_graph_with_cycle",
+        "file": "tests/test_reverse_dependency.py",
+        "start_line": 66,
+        "end_line": 77,
+        "source_code": "def test_reverse_graph_with_cycle():\n    graph = {\n        \"main\": [\"process_order\"],\n        \"process_order\": [\"main\"]\n    }\n\n    result = build_reverse_graph(graph)\n\n    assert result == {\n        \"main\": [\"process_order\"],\n        \"process_order\": [\"main\"]\n    }"
+    },
+    {
+        "type": "function",
+        "name": "test_find_direct_and_indirect_affected_functions",
+        "file": "tests/test_reverse_dependency.py",
+        "start_line": 82,
+        "end_line": 92,
+        "source_code": "def test_find_direct_and_indirect_affected_functions():\n    graph = {\n        \"main\": [\"process_order\"],\n        \"process_order\": [\"calculate_price\"],\n        \"calculate_price\": [\"apply_discount\"],\n        \"apply_discount\": []\n    }\n\n    result = find_affected_functions(graph, \"calculate_price\")\n\n    assert result == [\"process_order\", \"main\"]"
+    },
+    {
+        "type": "function",
+        "name": "test_find_affected_functions_with_multiple_callers",
+        "file": "tests/test_reverse_dependency.py",
+        "start_line": 95,
+        "end_line": 104,
+        "source_code": "def test_find_affected_functions_with_multiple_callers():\n    graph = {\n        \"main\": [\"calculate_price\"],\n        \"checkout\": [\"calculate_price\"],\n        \"calculate_price\": []\n    }\n\n    result = find_affected_functions(graph, \"calculate_price\")\n\n    assert result == [\"main\", \"checkout\"]"
+    },
+    {
+        "type": "function",
+        "name": "test_no_affected_functions",
+        "file": "tests/test_reverse_dependency.py",
+        "start_line": 107,
+        "end_line": 113,
+        "source_code": "def test_no_affected_functions():\n    graph = {\n        \"main\": [],\n        \"checkout\": []\n    }\n\n    assert find_affected_functions(graph, \"main\") == []"
+    },
+    {
+        "type": "function",
+        "name": "test_affected_functions_with_cycle",
+        "file": "tests/test_reverse_dependency.py",
+        "start_line": 116,
+        "end_line": 124,
+        "source_code": "def test_affected_functions_with_cycle():\n    graph = {\n        \"main\": [\"process_order\"],\n        \"process_order\": [\"main\"]\n    }\n\n    result = find_affected_functions(graph, \"main\")\n\n    assert result == [\"process_order\"]"
+    },
+    {
+        "type": "function",
+        "name": "test_partial_search",
+        "file": "tests/test_search.py",
+        "start_line": 5,
+        "end_line": 13,
+        "source_code": "def test_partial_search():\n    metadata = [\n        {\"file\": \"main.py\", \"type\": \"function\", \"name\": \"calculate_total\", \"line\": 5},\n        {\"file\": \"math.py\", \"type\": \"function\", \"name\": \"calculate_average\", \"line\": 10},\n    ]\n\n    results = search_code(metadata, \"calculate\")\n\n    assert len(results) == 2"
+    },
+    {
+        "type": "function",
+        "name": "test_case_insensitive_search",
+        "file": "tests/test_search.py",
+        "start_line": 16,
+        "end_line": 23,
+        "source_code": "def test_case_insensitive_search():\n    metadata = [\n        {\"file\": \"main.py\", \"type\": \"function\", \"name\": \"calculate_total\", \"line\": 5},\n    ]\n\n    results = search_code(metadata, \"CALCULATE\")\n\n    assert len(results) == 1"
+    },
+    {
+        "type": "function",
+        "name": "test_type_filter",
+        "file": "tests/test_search.py",
+        "start_line": 26,
+        "end_line": 35,
+        "source_code": "def test_type_filter():\n    metadata = [\n        {\"file\": \"main.py\", \"type\": \"function\", \"name\": \"calculate_total\", \"line\": 5},\n        {\"file\": \"math.py\", \"type\": \"class\", \"name\": \"calculate_tool\", \"line\": 2},\n    ]\n\n    results = search_code(metadata, \"calculate\", \"function\")\n\n    assert len(results) == 1\n    assert results[0][\"type\"] == \"function\""
+    },
+    {
+        "type": "function",
+        "name": "test_empty_search",
+        "file": "tests/test_search.py",
+        "start_line": 38,
+        "end_line": 43,
+        "source_code": "def test_empty_search():\n    metadata = [\n        {\"file\": \"main.py\", \"type\": \"function\", \"name\": \"calculate_total\", \"line\": 5},\n    ]\n\n    assert search_code(metadata, \"\") == []"
+    },
+    {
+        "type": "function",
+        "name": "test_whitespace_search",
+        "file": "tests/test_search.py",
+        "start_line": 46,
+        "end_line": 51,
+        "source_code": "def test_whitespace_search():\n    metadata = [\n        {\"file\": \"main.py\", \"type\": \"function\", \"name\": \"calculate_total\", \"line\": 5},\n    ]\n\n    assert search_code(metadata, \"   \") == []"
+    },
+    {
+        "type": "function",
+        "name": "test_no_match",
+        "file": "tests/test_search.py",
+        "start_line": 54,
+        "end_line": 59,
+        "source_code": "def test_no_match():\n    metadata = [\n        {\"file\": \"main.py\", \"type\": \"function\", \"name\": \"calculate_total\", \"line\": 5},\n    ]\n\n    assert search_code(metadata, \"student\") == []"
+    },
+    {
+        "type": "function",
+        "name": "test_search_actual_repository",
+        "file": "tests/test_search.py",
+        "start_line": 61,
+        "end_line": 79,
+        "source_code": "def test_search_actual_repository(tmp_path):\n    from repopilot.search import search_repository\n\n    sample_file = tmp_path / \"main.py\"\n\n    sample_file.write_text(\n        \"def calculate_total():\\n\"\n        \"    return 100\\n\"\n        \"\\n\"\n        \"class Student:\\n\"\n        \"    pass\\n\",\n        encoding=\"utf-8\"\n    )\n\n    results = search_repository(tmp_path, \"calculate\")\n\n    assert len(results) == 1\n    assert results[0][\"name\"] == \"calculate_total\"\n    assert results[0][\"file\"] == \"main.py\""
+    },
+    {
+        "type": "class",
+        "name": "FakeEmbeddingModel",
+        "file": "tests/test_semantic_search.py",
+        "start_line": 9,
+        "end_line": 17,
+        "source_code": "class FakeEmbeddingModel:\n\n    def encode(\n        self,\n        texts,\n        convert_to_numpy=True,\n        normalize_embeddings=True\n    ):\n        return np.array([[1.0, 0.0, 0.0]], dtype=np.float32)"
+    },
+    {
+        "type": "function",
+        "name": "test_semantic_code_search",
+        "file": "tests/test_semantic_search.py",
+        "start_line": 20,
+        "end_line": 55,
+        "source_code": "def test_semantic_code_search():\n\n    embedded_chunks = [\n        {\n            \"chunk\": {\n                \"name\": \"calculate_total\",\n                \"type\": \"function\",\n                \"file\": \"utils.py\"\n            },\n            \"embedding\": [0.9, 0.1, 0.0]\n        },\n        {\n            \"chunk\": {\n                \"name\": \"send_email\",\n                \"type\": \"function\",\n                \"file\": \"email.py\"\n            },\n            \"embedding\": [0.0, 0.0, 1.0]\n        }\n    ]\n\n    index, metadata = create_vector_index(embedded_chunks)\n\n    model = FakeEmbeddingModel()\n\n    results = semantic_code_search(\n        \"Where is the total calculated?\",\n        model,\n        index,\n        metadata,\n        top_k=2\n    )\n\n    assert len(results) == 2\n    assert results[0][\"chunk\"][\"name\"] == \"calculate_total\"\n    assert results[0][\"score\"] > results[1][\"score\"]"
+    },
+    {
+        "type": "function",
+        "name": "test_empty_query",
+        "file": "tests/test_semantic_search.py",
+        "start_line": 58,
+        "end_line": 76,
+        "source_code": "def test_empty_query():\n\n    model = FakeEmbeddingModel()\n\n    index, metadata = create_vector_index([\n        {\n            \"chunk\": {\"name\": \"calculate_total\"},\n            \"embedding\": [1.0, 0.0, 0.0]\n        }\n    ])\n\n    results = semantic_code_search(\n        \"\",\n        model,\n        index,\n        metadata\n    )\n\n    assert results == []"
+    },
+    {
+        "type": "function",
+        "name": "test_invalid_top_k",
+        "file": "tests/test_semantic_search.py",
+        "start_line": 79,
+        "end_line": 97,
+        "source_code": "def test_invalid_top_k():\n\n    model = FakeEmbeddingModel()\n\n    index, metadata = create_vector_index([\n        {\n            \"chunk\": {\"name\": \"calculate_total\"},\n            \"embedding\": [1.0, 0.0, 0.0]\n        }\n    ])\n\n    with pytest.raises(ValueError):\n        semantic_code_search(\n            \"calculate total\",\n            model,\n            index,\n            metadata,\n            top_k=0\n        )"
+    },
+    {
+        "type": "function",
+        "name": "test_create_vector_index",
+        "file": "tests/test_vector_store.py",
+        "start_line": 11,
+        "end_line": 37,
+        "source_code": "def test_create_vector_index():\n\n    embedded_chunks = [\n        {\n            \"chunk\": {\n                \"name\": \"calculate_total\",\n                \"type\": \"function\",\n                \"file\": \"utils.py\"\n            },\n            \"embedding\": [0.1, 0.2, 0.3]\n        },\n        {\n            \"chunk\": {\n                \"name\": \"calculate_discount\",\n                \"type\": \"function\",\n                \"file\": \"discount.py\"\n            },\n            \"embedding\": [0.4, 0.5, 0.6]\n        }\n    ]\n\n    index, metadata = create_vector_index(embedded_chunks)\n\n    assert index.ntotal == 2\n    assert index.d == 3\n    assert len(metadata) == 2\n    assert metadata[0][\"name\"] == \"calculate_total\""
+    },
+    {
+        "type": "function",
+        "name": "test_empty_embeddings",
+        "file": "tests/test_vector_store.py",
+        "start_line": 40,
+        "end_line": 43,
+        "source_code": "def test_empty_embeddings():\n\n    with pytest.raises(ValueError):\n        create_vector_index([])"
+    },
+    {
+        "type": "function",
+        "name": "test_save_and_load_vector_store",
+        "file": "tests/test_vector_store.py",
+        "start_line": 46,
+        "end_line": 66,
+        "source_code": "def test_save_and_load_vector_store(tmp_path):\n\n    embedded_chunks = [\n        {\n            \"chunk\": {\n                \"name\": \"calculate_total\",\n                \"type\": \"function\"\n            },\n            \"embedding\": [0.1, 0.2, 0.3]\n        }\n    ]\n\n    index, metadata = create_vector_index(embedded_chunks)\n\n    save_vector_store(index, metadata, tmp_path)\n\n    loaded_index, loaded_metadata = load_vector_store(tmp_path)\n\n    assert loaded_index.ntotal == 1\n    assert loaded_index.d == 3\n    assert loaded_metadata[0][\"name\"] == \"calculate_total\""
+    }
+]
